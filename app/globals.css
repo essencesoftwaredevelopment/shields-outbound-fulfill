@@ -4502,6 +4502,45 @@ select.lead-activity-chip {
   gap: 0.4rem;
 }
 
+.ar-recipients__mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding-bottom: 0.5rem;
+}
+
+.ar-recipients__mode-btn {
+  padding: 0.2rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--app-border);
+  background: transparent;
+  color: var(--app-text-faint);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ar-recipients__mode-btn.is-active {
+  background: var(--app-surface-1);
+  color: var(--app-text-high);
+}
+
+.ar-recipients__mode-btn:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.ar-recipients__reason,
+.ar-recipients__hint {
+  font-size: 0.8rem;
+  color: var(--app-text-faint);
+}
+
+.ar-recipients__hint {
+  margin: 0.4rem 0 0;
+}
+
 .ar-recipients__chip {
   max-width: 100%;
   padding: 0.2rem 0.6rem;

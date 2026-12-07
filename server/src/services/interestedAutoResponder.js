@@ -36,6 +36,11 @@ import {
     resolveWarmFollowUpStatusConfig
 } from './warmFollowUpStatus.js';
 import { backfillLatestInboundThread } from './instantlyPollReconcile.js';
+import {
+    decideDraftDelivery,
+    deliveryPromptBlock,
+    serializeDelivery
+} from './draftDelivery.js';
 
 const DEFAULT_MODEL = String(process.env.INTERESTED_AUTORESPONDER_MODEL || 'gpt-5.5').trim() || 'gpt-5.5';
 const REVIEW_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1013,8 +1018,30 @@ export async function generateDraftReply({
     previewDomain = null,
     // Prompt agent_mode: { contactId, campaignId, templateVars, serperKey }.
     // The model runs a tool loop and decides what to look up (interestedReplyAgent.js).
-    agent = null
+    agent = null,
+    // { instantlyKey, replyToUuid, eaccount }: decide who the draft goes to (reply
+    // to the lead, or forward to someone the lead pointed us to) before writing
+    // it (draftDelivery.js). Omit for previews with no real thread.
+    deliveryContext = null
 }) {
+    const deliveryDecision = deliveryContext?.replyToUuid
+        ? await decideDraftDelivery({
+            openaiKey,
+            instantlyKey: deliveryContext.instantlyKey,
+            replyToUuid: deliveryContext.replyToUuid,
+            eaccount: deliveryContext.eaccount,
+            leadEmail,
+            leadMessage: previousLeadMessage,
+            threadSubject,
+            logger: (line) => console.log(line)
+        })
+        : null;
+    const delivery = deliveryDecision
+        ? serializeDelivery(deliveryDecision.delivery, deliveryDecision.participants)
+        : null;
+    const deliveryBlock = deliveryDecision
+        ? deliveryPromptBlock(deliveryDecision.delivery, deliveryDecision.participants, { leadEmail })
+        : '';
     let previewUrl = asTrimmedText(auditPreviewUrl) || asTrimmedText(essenceAiPreviewUrl);
     const enablePreviewTool = Boolean(essenceStorePreviewTool) && !previewUrl;
     let ctaBlock = '';
@@ -1025,12 +1052,15 @@ export async function generateDraftReply({
     }
     const briefBlock = formatResearchBriefForPrompt(researchBrief);
     const effectiveSystemPrompt = applyReplyLinkPlaceholders(
-        prependPriorityInstructions(systemPrompt, additionalInstructions),
+        prependPriorityInstructions(
+            deliveryBlock ? [String(systemPrompt || ''), '', '---', '', deliveryBlock].join('\n') : systemPrompt,
+            additionalInstructions
+        ),
         { auditUrl: previewUrl }
     );
 
     if (agent) {
-        return generateAgentDraftReply({
+        const agentResult = await generateAgentDraftReply({
             openaiKey,
             effectiveSystemPrompt,
             campaignName,
@@ -1045,6 +1075,7 @@ export async function generateDraftReply({
             previewDomain,
             agent
         });
+        return { ...agentResult, delivery };
     }
 
     const client = new OpenAI({ apiKey: openaiKey });
@@ -1069,7 +1100,9 @@ export async function generateDraftReply({
             ].join(' ')
             : '',
         '',
-        'Write a plain-text reply to the interested lead.',
+        delivery?.mode === 'forward'
+            ? 'Write the plain-text email described under DELIVERY in the system prompt.'
+            : 'Write a plain-text reply to the interested lead.',
         'Do not include a subject line.',
         'Do not use markdown.',
         'Preserve the conversational context from the lead message below.',
@@ -1110,7 +1143,8 @@ export async function generateDraftReply({
         model: response.model || DEFAULT_MODEL,
         renderedText: applyReplyLinkPlaceholders(String(content).trim(), { auditUrl: previewUrl }),
         previewUrl: previewUrl || null,
-        agentTrace: null
+        agentTrace: null,
+        delivery
     };
 }
 
@@ -1596,6 +1630,45 @@ export function normalizeReplyRecipients({ to, cc, bcc } = {}, { leadEmail = nul
     };
 }
 
+/**
+ * To / Cc / Bcc for a forward from the review page. Unlike a reply, the lead is
+ * not implied: they get it only when listed (usually on Cc). The sending inbox
+ * is dropped, and To must not be empty.
+ */
+export function normalizeForwardRecipients({ to, cc, bcc } = {}, { eaccount = null } = {}) {
+    const taken = new Set([eaccount].map((e) => String(e || '').trim().toLowerCase()).filter(Boolean));
+    const claim = (emails) => emails.filter((email) => {
+        if (taken.has(email)) return false;
+        taken.add(email);
+        return true;
+    });
+    const result = {
+        to: claim(parseRecipientList(to, 'To')),
+        cc: claim(parseRecipientList(cc, 'Cc')),
+        bcc: claim(parseRecipientList(bcc, 'Bcc'))
+    };
+    if (!result.to.length) {
+        const error = new Error('A forward needs at least one To address.');
+        error.statusCode = 400;
+        throw error;
+    }
+    return result;
+}
+
+/** POST /api/v2/emails/forward body for a forward from the lead's thread. */
+export function buildInstantlyForwardPayload({ replyToUuid, eaccount, subject, html, text, recipients }) {
+    return {
+        reply_to_uuid: replyToUuid,
+        eaccount,
+        to_address_email_list: recipients.to.join(','),
+        subject,
+        body: { html, ...(text ? { text } : {}) },
+        ...(recipients.cc.length ? { cc_address_email_list: recipients.cc.join(',') } : {}),
+        ...(recipients.bcc.length ? { bcc_address_email_list: recipients.bcc.join(',') } : {}),
+        include_original_body: true
+    };
+}
+
 /** Instantly /emails/reply recipient fields; omitted when empty. */
 export function instantlyReplyRecipientFields({ to = [], cc = [], bcc = [] } = {}) {
     return {
@@ -1625,6 +1698,34 @@ export async function fetchInstantlyEmailSubject(apiKey, emailId) {
         return asTrimmedText(email?.subject || email?.email_subject || email?.reply_subject || null);
     } catch {
         return null;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
+async function sendInstantlyForwardDirect(apiKey, forwardPayload) {
+    // No retry: a timeout may still have sent, and a forward must not go twice.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), INSTANTLY_REQUEST_TIMEOUT_MS);
+    try {
+        const response = await fetch(`${INSTANTLY_API_BASE_URL}/api/v2/emails/forward`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${apiKey}`,
+                Accept: 'application/json',
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(forwardPayload),
+            signal: controller.signal
+        });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+            const message = payload?.display_message || payload?.message || payload?.error || response.statusText;
+            const error = new Error(`Instantly forward failed (${response.status}): ${message}`);
+            error.statusCode = response.status >= 500 ? 502 : 400;
+            throw error;
+        }
+        return payload;
     } finally {
         clearTimeout(timeoutId);
     }
@@ -1885,13 +1986,13 @@ async function insertDraftRow(db, draft) {
             agency_id, client_id, campaign_id, contact_id, instantly_lead_id, source_event_id,
             review_token, review_token_expires_at, status, blocked_reason, reply_to_uuid, eaccount,
             thread_subject, lead_email, previous_lead_message, system_prompt_version, model, rendered_text,
-            agent_trace
+            agent_trace, delivery
         )
         VALUES (
             $1, $2, $3, $4, $5, $6,
             $7, $8, $9, $10, $11, $12,
             $13, $14, $15, $16, $17, $18,
-            $19::jsonb
+            $19::jsonb, $20::jsonb
         )
         RETURNING *`,
         [
@@ -1913,7 +2014,8 @@ async function insertDraftRow(db, draft) {
             draft.system_prompt_version,
             draft.model,
             draft.rendered_text,
-            draft.agent_trace ? JSON.stringify(draft.agent_trace) : null
+            draft.agent_trace ? JSON.stringify(draft.agent_trace) : null,
+            draft.delivery ? JSON.stringify(draft.delivery) : null
         ]
     );
     return result.rows[0] || null;
@@ -2191,7 +2293,8 @@ export async function createInterestedAutoResponderDraftFromEvent({
                 systemPromptOwnsCta: preview.systemPromptOwnsCta,
                 essenceStorePreviewTool: preview.canGenerateEssenceStorePreview,
                 previewDomain: auditDomain,
-                agent: replyAgentOptions(promptConfig, { contactId, campaignId, templateVars, settings })
+                agent: replyAgentOptions(promptConfig, { contactId, campaignId, templateVars, settings }),
+                deliveryContext: { instantlyKey: settings.instantlyKey, replyToUuid, eaccount }
             });
         } catch (error) {
             const failedDraft = await insertDraftRow(client, {
@@ -2249,7 +2352,8 @@ export async function createInterestedAutoResponderDraftFromEvent({
             system_prompt_version: promptConfig.version,
             model: generation.model,
             rendered_text: generation.renderedText,
-            agent_trace: generation.agentTrace
+            agent_trace: generation.agentTrace,
+            delivery: generation.delivery || null
         });
 
         if (settings.ntfyTopic && savedDraft?.review_token) {
@@ -2519,7 +2623,8 @@ function serializeReviewDraft(draft) {
         researchCompletedAt: draft.research_completed_at || null,
         agentTrace: serializeAgentTraceForReview(draft.agent_trace),
         phone: serializeReviewPhone(draft),
-        close: serializeReviewClose(draft)
+        close: serializeReviewClose(draft),
+        delivery: draft.delivery || null
     };
 }
 
@@ -2612,7 +2717,8 @@ async function persistSentAutoResponderActivity(db, {
     sentReplyId,
     parentReplyToUuid,
     renderedText,
-    recipients = null
+    recipients = null,
+    sendMode = 'reply'
 }) {
     const eventTimestamp = new Date().toISOString();
     const fingerprint = crypto.createHash('sha256').update(`interested-autoresponder-email-sent|${draftId}`).digest('hex');
@@ -2626,7 +2732,9 @@ async function persistSentAutoResponderActivity(db, {
         email_id: sentReplyId || null,
         parent_reply_to_uuid: parentReplyToUuid || null,
         interested_autoresponder_draft_id: draftId,
-        ...(recipients?.to?.length ? { additional_recipients: recipients.to } : {}),
+        send_mode: sendMode,
+        ...(sendMode === 'forward' && recipients?.to?.length ? { forward_to: recipients.to } : {}),
+        ...(sendMode !== 'forward' && recipients?.to?.length ? { additional_recipients: recipients.to } : {}),
         ...(recipients?.cc?.length ? { cc: recipients.cc } : {}),
         ...(recipients?.bcc?.length ? { bcc: recipients.bcc } : {})
     };
@@ -2687,7 +2795,7 @@ async function resolveDraftFallbackCtaUrl(draft) {
     }
 }
 
-export async function sendInterestedAutoResponderDraftByToken({ token, recipients = null }) {
+export async function sendInterestedAutoResponderDraftByToken({ token, recipients = null, mode = null }) {
     const draft = await loadPendingReviewDraft(token);
     if (await isContactDoNotEmail(pool, draft.contact_id)) {
         const error = new Error('This lead is on the do-not-email list (marked won, or a blocked domain), so it can’t be emailed from here.');
@@ -2705,10 +2813,17 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
         throw error;
     }
 
-    const extraRecipients = normalizeReplyRecipients(recipients || {}, {
-        leadEmail: draft.lead_email,
-        eaccount
-    });
+    // The reviewer's choice wins; with none (older clients), use the AI's.
+    const sendMode = (mode || draft.delivery?.mode) === 'forward' ? 'forward' : 'reply';
+    const extraRecipients = sendMode === 'forward'
+        ? normalizeForwardRecipients(
+            recipients || { to: draft.delivery?.to || [], cc: draft.delivery?.cc || [] },
+            { eaccount }
+        )
+        : normalizeReplyRecipients(recipients || {}, {
+            leadEmail: draft.lead_email,
+            eaccount
+        });
 
     const clientInstantlyKey = await resolveClientInstantlyKey(
         draft.agency_id,
@@ -2751,17 +2866,23 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
     }
     const outgoingText = normalizeOutgoingReplyText(renderedHtml);
     const isHtml = /<\/?[a-z][\s\S]*>/i.test(renderedHtml);
-    const replyPayload = {
-        reply_to_uuid: replyToUuid,
-        eaccount,
-        subject: resolvedSubject,
-        body: {
-            html: isHtml ? decodeBasicHtmlEntities(renderedHtml) : plainTextToHtml(outgoingText)
-        },
-        ...instantlyReplyRecipientFields(extraRecipients)
-    };
-
-    const replyResult = await sendInstantlyReplyDirect(clientInstantlyKey, replyPayload);
+    const outgoingHtml = isHtml ? decodeBasicHtmlEntities(renderedHtml) : plainTextToHtml(outgoingText);
+    const replyResult = sendMode === 'forward'
+        ? await sendInstantlyForwardDirect(clientInstantlyKey, buildInstantlyForwardPayload({
+            replyToUuid,
+            eaccount,
+            subject: resolvedSubject,
+            html: outgoingHtml,
+            text: outgoingText,
+            recipients: extraRecipients
+        }))
+        : await sendInstantlyReplyDirect(clientInstantlyKey, {
+            reply_to_uuid: replyToUuid,
+            eaccount,
+            subject: resolvedSubject,
+            body: { html: outgoingHtml },
+            ...instantlyReplyRecipientFields(extraRecipients)
+        });
     const client = await pool.connect();
     try {
         await client.query('BEGIN');
@@ -2779,9 +2900,12 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
             sentReplyId: replyResult?.id || replyResult?.email_id || null,
             parentReplyToUuid: replyToUuid,
             renderedText: outgoingText,
-            recipients: extraRecipients
+            recipients: extraRecipients,
+            sendMode
         });
-        await persistWarmFollowUpAnchorFromAutoresponder(client, {
+        // Warm follow-ups reply into the lead's thread; after a forward to someone
+        // else that would re-pitch the person who handed us off, so skip it.
+        if (sendMode !== 'forward') await persistWarmFollowUpAnchorFromAutoresponder(client, {
             draftId: draft.id,
             agencyId: draft.agency_id,
             clientId: draft.client_id,
@@ -2997,7 +3121,12 @@ async function regenerateDraftInline({ draft, settings, promptConfig, additional
             campaignId: draft.campaign_id,
             templateVars,
             settings
-        })
+        }),
+        deliveryContext: {
+            instantlyKey: settings.instantlyKey,
+            replyToUuid: draft.reply_to_uuid,
+            eaccount: draft.eaccount
+        }
     });
 
     const reviewTokenExpiresAt = new Date(Date.now() + REVIEW_TOKEN_TTL_MS).toISOString();
@@ -3011,6 +3140,7 @@ async function regenerateDraftInline({ draft, settings, promptConfig, additional
              research_brief = NULL,
              research_completed_at = NULL,
              agent_trace = $7::jsonb,
+             delivery = $8::jsonb,
              blocked_reason = NULL,
              updated_at = NOW()
          WHERE id = $1
@@ -3023,7 +3153,8 @@ async function regenerateDraftInline({ draft, settings, promptConfig, additional
             generation.renderedText,
             promptConfig.version,
             ['pending_review', 'researching'],
-            generation.agentTrace ? JSON.stringify(generation.agentTrace) : null
+            generation.agentTrace ? JSON.stringify(generation.agentTrace) : null,
+            generation.delivery ? JSON.stringify(generation.delivery) : null
         ]
     );
     if (!result.rowCount) {

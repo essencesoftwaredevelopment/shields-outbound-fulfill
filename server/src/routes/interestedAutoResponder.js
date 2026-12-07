@@ -495,7 +495,8 @@ router.post('/interested-autoresponder/review/:token/send', async (req, res) => 
         setNoStoreHeaders(res);
         const result = await sendInterestedAutoResponderDraftByToken({
             token: String(req.params.token || ''),
-            recipients: req.body?.recipients || null
+            recipients: req.body?.recipients || null,
+            mode: req.body?.mode === 'forward' ? 'forward' : (req.body?.mode === 'reply' ? 'reply' : null)
         });
         res.json(result);
     } catch (error) {

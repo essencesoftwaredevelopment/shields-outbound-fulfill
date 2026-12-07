@@ -608,7 +608,12 @@ export async function finalizeResearchDraft({
             campaignId: draft.campaign_id,
             templateVars,
             settings
-        })
+        }),
+        deliveryContext: {
+            instantlyKey: settings.instantlyKey,
+            replyToUuid: draft.reply_to_uuid,
+            eaccount: draft.eaccount
+        }
     });
 
     const existingToken = String(draft.review_token || '').trim();
@@ -623,6 +628,7 @@ export async function finalizeResearchDraft({
              rendered_text = $5,
              system_prompt_version = $6,
              agent_trace = $7::jsonb,
+             delivery = $8::jsonb,
              research_completed_at = NOW(),
              updated_at = NOW()
          WHERE id = $1 AND status = 'researching'
@@ -634,7 +640,8 @@ export async function finalizeResearchDraft({
             generation.model,
             generation.renderedText,
             promptConfig.version,
-            generation.agentTrace ? JSON.stringify(generation.agentTrace) : null
+            generation.agentTrace ? JSON.stringify(generation.agentTrace) : null,
+            generation.delivery ? JSON.stringify(generation.delivery) : null
         ]
     );
     if (!updateResult.rowCount) {
