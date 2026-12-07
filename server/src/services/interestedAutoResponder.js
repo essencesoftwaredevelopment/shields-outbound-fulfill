@@ -35,6 +35,7 @@ import {
     applyWarmFollowUpStatusAfterAutoresponderSend,
     resolveWarmFollowUpStatusConfig
 } from './warmFollowUpStatus.js';
+import { backfillLatestInboundThread } from './instantlyPollReconcile.js';
 
 const DEFAULT_MODEL = String(process.env.INTERESTED_AUTORESPONDER_MODEL || 'gpt-5.5').trim() || 'gpt-5.5';
 const REVIEW_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1941,7 +1942,7 @@ export async function createInterestedAutoResponderDraftFromEvent({
 
     const client = await pool.connect();
     try {
-        const [promptConfig, sourceEvent, threadMetadata, settings] = await Promise.all([
+        const [promptConfig, sourceEvent, storedThreadMetadata, settings] = await Promise.all([
             fetchPromptConfig(client, clientId, campaignId),
             fetchSourceEventDetails(client, sourceEventId),
             fetchLatestThreadMetadata(client, contactId, campaignId),
@@ -1958,6 +1959,28 @@ export async function createInterestedAutoResponderDraftFromEvent({
                 + ` contact=${contactId} campaign=${campaignId} event=${sourceEventId}`
             );
             return { created: false, reason: 'missing_active_prompt' };
+        }
+
+        let threadMetadata = storedThreadMetadata;
+        if (!asTrimmedText(threadMetadata.reply_to_uuid) || !asTrimmedText(threadMetadata.eaccount)) {
+            // No stored reply for this lead (e.g. it replied before the client's
+            // webhook was registered): pull the thread from Instantly instead of
+            // parking the draft at blocked_missing_thread.
+            const backfilled = settings.instantlyKey
+                ? await backfillLatestInboundThread(client, {
+                    apiKey: settings.instantlyKey,
+                    agencyId,
+                    clientId,
+                    contactId,
+                    campaignId,
+                    instantlyLeadId,
+                    leadEmail: leadEmail || sourceEvent?.lead_email,
+                    logger
+                })
+                : null;
+            if (backfilled) {
+                threadMetadata = await fetchLatestThreadMetadata(client, contactId, campaignId);
+            }
         }
 
         const cancelledDraftIds = await cancelSupersededOpenDrafts(client, contactId, campaignId);

@@ -508,6 +508,58 @@ async function insertPollReply(db, {
     return result.rows[0]?.id || null;
 }
 
+/**
+ * Fetch a lead's latest inbound Unibox email from Instantly and store it as a
+ * reply_received event, so a draft has a thread to reply into.
+ *
+ * Used when a lead is marked interested but no reply event was ever stored:
+ * the reply arrived before the client's webhook existed (onboarding), or the
+ * webhook missed it. The `lead_interested` webhook carries no email id or
+ * sending account, so without this the draft is stuck at
+ * blocked_missing_thread. Best-effort: returns null instead of throwing.
+ */
+export async function backfillLatestInboundThread(db, {
+    apiKey,
+    agencyId,
+    clientId,
+    contactId,
+    campaignId,
+    instantlyLeadId = null,
+    leadEmail,
+    logger = () => {}
+}) {
+    const lead = asText(leadEmail).toLowerCase();
+    if (!apiKey || !lead || !campaignId || !contactId) return null;
+    try {
+        const { rows } = await db.query(
+            'SELECT instantly_campaign_id FROM instantly_campaigns WHERE id = $1',
+            [campaignId]
+        );
+        const instantlyCampaignId = asText(rows[0]?.instantly_campaign_id);
+        if (!instantlyCampaignId) return null;
+        const email = await fetchLatestInbound(apiKey, { leadEmail: lead, campaignId: instantlyCampaignId });
+        if (!email) {
+            logger(`[thread-backfill] no inbound email in Instantly for ${lead} campaign=${instantlyCampaignId}`);
+            return null;
+        }
+        const eventId = await insertPollReply(db, {
+            agencyId,
+            clientId,
+            contactId,
+            campaignId,
+            instantlyCampaignId,
+            instantlyLeadId,
+            leadEmail: lead,
+            email
+        });
+        logger(`[thread-backfill] stored Instantly email ${email.id} for ${lead} (event=${eventId || 'existing'})`);
+        return { emailId: asText(email.id), eaccount: asText(email.eaccount), eventId };
+    } catch (error) {
+        logger(`[thread-backfill] failed for ${lead}: ${error?.message || error}`);
+        return null;
+    }
+}
+
 async function insertPollInterest(db, {
     agencyId, clientId, contactId, campaignId, instantlyCampaignId, instantlyLeadId, leadEmail,
     previousInterestStatus, eventTimestamp
