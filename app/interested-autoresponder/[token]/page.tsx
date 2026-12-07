@@ -61,6 +61,17 @@ type ReviewDraft = {
     } | null;
     /** Close.com lead (dialer); url null = Close is on but the lead isn't in yet. */
     close?: { url: string | null; enabled: boolean } | null;
+    /** Who the AI chose to send to: a reply to the lead, or a forward to someone they named. */
+    delivery?: DraftDelivery | null;
+};
+
+type DraftDelivery = {
+    mode: "reply" | "forward";
+    to: string[];
+    cc: string[];
+    reason: string | null;
+    decidedBy: "ai" | "default" | string | null;
+    participants?: { email: string; name: string | null; role: string }[];
 };
 
 const RECIPIENT_EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
@@ -472,6 +483,9 @@ export default function InterestedAutoResponderReviewPage() {
     const [bcc, setBcc] = useState("");
     const [showCc, setShowCc] = useState(false);
     const [showBcc, setShowBcc] = useState(false);
+    const [sendMode, setSendMode] = useState<"reply" | "forward">("reply");
+    // Last AI delivery copied into the fields; a new one (after regenerate) replaces the reviewer's edits.
+    const appliedDeliveryRef = useRef<string | null>(null);
 
     const editorRef = useRef<HTMLDivElement>(null);
     const regenerateInstructionsRef = useRef<HTMLTextAreaElement>(null);
@@ -507,6 +521,15 @@ export default function InterestedAutoResponderReviewPage() {
             ...loaded,
             thread: Array.isArray(loaded.thread) ? loaded.thread : prev?.thread ?? [],
         }));
+        const deliveryKey = loaded.delivery ? `${loaded.id}:${JSON.stringify(loaded.delivery)}` : null;
+        if (deliveryKey && deliveryKey !== appliedDeliveryRef.current) {
+            appliedDeliveryRef.current = deliveryKey;
+            const d = loaded.delivery!;
+            setSendMode(d.mode === "forward" ? "forward" : "reply");
+            setExtraTo((d.to || []).join(", "));
+            setCc((d.cc || []).join(", "));
+            setShowCc((d.cc || []).length > 0);
+        }
         setRenderedText(preparedText);
         setPreviewUrl(extractReviewPreviewUrl(initialText));
         if (editorRef.current) {
@@ -856,6 +879,7 @@ export default function InterestedAutoResponderReviewPage() {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
+                        mode: sendMode,
                         recipients: {
                             to: splitRecipients(extraTo).emails,
                             cc: showCc ? splitRecipients(cc).emails : [],
@@ -971,6 +995,7 @@ export default function InterestedAutoResponderReviewPage() {
         ...(showCc ? splitRecipients(cc).invalid : []),
         ...(showBcc ? splitRecipients(bcc).invalid : []),
     ];
+    const forwardMissingTo = sendMode === "forward" && splitRecipients(extraTo).emails.length === 0;
     const hasDraftText = Boolean(String(draft?.renderedText || "").trim());
     // Right column only earns its space when there is (or will be) a brief.
     const showResearch = Boolean(draft && (regenerating || draft.researchBrief || draft.agentTrace));
@@ -1229,21 +1254,41 @@ export default function InterestedAutoResponderReviewPage() {
                                     tone="light"
                                 />
                             )}
-                            {/* Recipients: the lead is always To (Instantly replies can't drop it) */}
+                            {/* Recipients: a reply always goes to the lead (Instantly can't drop it); a forward goes only to who is listed */}
                             <div className="ar-recipients">
+                                <div className="ar-recipients__mode" role="radiogroup" aria-label="Send as">
+                                    {(["reply", "forward"] as const).map((mode) => (
+                                        <button
+                                            key={mode}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={sendMode === mode}
+                                            className={`ar-recipients__mode-btn${sendMode === mode ? " is-active" : ""}`}
+                                            onClick={() => setSendMode(mode)}
+                                            disabled={recipientsLocked}
+                                        >
+                                            {mode === "reply" ? "Reply" : "Forward"}
+                                        </button>
+                                    ))}
+                                    {draft.delivery?.decidedBy === "ai" && draft.delivery.reason && (
+                                        <span className="ar-recipients__reason">AI: {draft.delivery.reason}</span>
+                                    )}
+                                </div>
                                 <div className="ar-recipients__row">
                                     <span className="ar-recipients__label">To</span>
                                     <div className="ar-recipients__field">
-                                        <span className="ar-recipients__chip" title="The lead always receives the reply">
-                                            {draft.leadEmail}
-                                        </span>
+                                        {sendMode === "reply" && (
+                                            <span className="ar-recipients__chip" title="The lead always receives the reply">
+                                                {draft.leadEmail}
+                                            </span>
+                                        )}
                                         <input
                                             type="text"
                                             inputMode="email"
                                             autoComplete="off"
                                             className="ar-recipients__input"
-                                            placeholder="Add people, comma separated"
-                                            aria-label="Additional To recipients"
+                                            placeholder={sendMode === "forward" ? "Who to forward to, comma separated" : "Add people, comma separated"}
+                                            aria-label={sendMode === "forward" ? "Forward To recipients" : "Additional To recipients"}
                                             value={extraTo}
                                             onChange={(e) => setExtraTo(e.target.value)}
                                             disabled={recipientsLocked}
@@ -1298,6 +1343,11 @@ export default function InterestedAutoResponderReviewPage() {
                                         </div>
                                     </div>
                                 )}
+                                {sendMode === "forward" && (
+                                    <p className="ar-recipients__hint">
+                                        Forwards the thread with your note on top. The lead gets it only if listed (add them on Cc).
+                                    </p>
+                                )}
                                 {invalidRecipients.length > 0 && (
                                     <p className="ar-recipients__error" role="alert">
                                         Not a valid email: {invalidRecipients.join(", ")}
@@ -1351,9 +1401,9 @@ export default function InterestedAutoResponderReviewPage() {
                                     type="button"
                                     className="primary-button"
                                     onClick={handleSendReply}
-                                    disabled={sending || regenerating || !renderedText.trim() || sendSuccess || invalidRecipients.length > 0}
+                                    disabled={sending || regenerating || !renderedText.trim() || sendSuccess || invalidRecipients.length > 0 || forwardMissingTo}
                                 >
-                                    {sending ? "Sending…" : sendSuccess ? "Sent ✓" : "Send reply"}
+                                    {sending ? "Sending…" : sendSuccess ? "Sent ✓" : sendMode === "forward" ? "Send forward" : "Send reply"}
                                 </button>
                             </div>
                             {sendSuccess && (
