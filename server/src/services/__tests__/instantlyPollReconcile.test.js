@@ -150,3 +150,37 @@ describe('isInstantlyPollReconcileEnabled', () => {
         assert.equal(pollReconcileIntervalMs({ INSTANTLY_POLL_RECONCILE_INTERVAL_MS: '1000' }), 60000);
     });
 });
+
+describe('backfillLatestInboundThread', () => {
+    it('returns null without calling the database when there is no API key or lead', async () => {
+        const { backfillLatestInboundThread } = await import('../instantlyPollReconcile.js');
+        let queried = false;
+        const db = { query: async () => { queried = true; return { rows: [] }; } };
+        assert.equal(await backfillLatestInboundThread(db, {
+            apiKey: '', agencyId: 'a', clientId: 1, contactId: 2, campaignId: 3, leadEmail: 'x@y.com'
+        }), null);
+        assert.equal(await backfillLatestInboundThread(db, {
+            apiKey: 'k', agencyId: 'a', clientId: 1, contactId: 2, campaignId: 3, leadEmail: ''
+        }), null);
+        assert.equal(queried, false);
+    });
+
+    it('returns null when the campaign has no Instantly id', async () => {
+        const { backfillLatestInboundThread } = await import('../instantlyPollReconcile.js');
+        const db = { query: async () => ({ rows: [] }) };
+        assert.equal(await backfillLatestInboundThread(db, {
+            apiKey: 'k', agencyId: 'a', clientId: 1, contactId: 2, campaignId: 3, leadEmail: 'x@y.com'
+        }), null);
+    });
+
+    it('never throws when the lookup fails', async () => {
+        const { backfillLatestInboundThread } = await import('../instantlyPollReconcile.js');
+        const db = { query: async () => { throw new Error('db down'); } };
+        const logs = [];
+        assert.equal(await backfillLatestInboundThread(db, {
+            apiKey: 'k', agencyId: 'a', clientId: 1, contactId: 2, campaignId: 3, leadEmail: 'x@y.com',
+            logger: (line) => logs.push(line)
+        }), null);
+        assert.match(logs.join('\n'), /db down/);
+    });
+});
