@@ -39,10 +39,11 @@ function clamp(value, min, max) {
 }
 
 // Own env names (not OPENAI_FOUNDER_MODEL, which leadWebhook also reads) so an
-// old host value can't pin the founder finder back to gpt-4o-mini. Picked by
-// eval on batches 18/19 (Oct 2026): gpt-5-mini/low kept 90–93% of founders with
-// a valid email; gpt-5.5 was no better.
-const FOUNDER_MODEL = process.env.FOUNDER_EXTRACT_MODEL || 'gpt-5-mini';
+// old host value can't pin the founder finder back to gpt-4o-mini. gpt-5-mini
+// (picked by eval on batches 18/19, Oct 2026) was retired by OpenAI in Dec 2026;
+// on 120 cached Nov-19 searches gpt-5.4-nano/low gave the same founder as
+// gpt-5-mini on 54/60, vs 51/60 for gpt-5.4-mini and gpt-6-luna.
+const FOUNDER_MODEL = process.env.FOUNDER_EXTRACT_MODEL || 'gpt-5.4-nano';
 const FOUNDER_REASONING_EFFORT = process.env.FOUNDER_REASONING_EFFORT || 'low';
 const DECISIONS_TIMEOUT_MS = 20_000;
 const DECISIONS_MAX_ATTEMPTS = 3;
