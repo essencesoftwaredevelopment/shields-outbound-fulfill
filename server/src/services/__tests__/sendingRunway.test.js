@@ -100,6 +100,26 @@ describe('computeSendingRunway', () => {
         assert.equal(byId.p.runwayDays, null);
     });
 
+    it('gives a capped campaign\'s unused inbox share to the campaigns sharing it', () => {
+        const result = computeSendingRunway({
+            campaigns: [
+                { id: 'small', name: 'Small', status: 1, email_list: ['a@x.com', 'b@x.com'], daily_limit: 5, ...threeSteps },
+                { id: 'big', name: 'Big', status: 1, email_list: ['a@x.com', 'b@x.com'], daily_limit: 10000, ...threeSteps }
+            ],
+            accounts,
+            taggedEmails: new Map(),
+            backlog: new Map(),
+            reserve: { verified: 0, withFirstLine: 0 },
+            now
+        });
+        const byId = Object.fromEntries(result.campaigns.map((row) => [row.id, row]));
+        assert.equal(byId.small.sendsPerDay, 5);
+        assert.equal(byId.small.limitedBy, 'campaign_daily_limit');
+        assert.equal(byId.big.sendsPerDay, 55);
+        assert.equal(byId.big.limitedBy, 'inboxes');
+        assert.equal(result.totals.sendsPerDay, 60);
+    });
+
     it('warns when an active campaign has no usable inboxes', () => {
         const result = computeSendingRunway({
             campaigns: [{ id: 'c1', name: 'Empty', status: 1 }],

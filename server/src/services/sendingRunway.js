@@ -7,7 +7,8 @@
  * - inboxes = the campaign's email_list plus every account carrying one of its
  *   email_tag_list tags; only active accounts (status 1) count. An inbox used by
  *   several active campaigns has its daily_limit split evenly between them,
- *   since Instantly shares one inbox's limit across campaigns.
+ *   since Instantly shares one inbox's limit across campaigns; a campaign held
+ *   below its share by its own daily_limit hands the rest to the others.
  * - sends/day = min(Σ inbox daily_limit share, campaign daily_limit).
  * - new leads/day = sends/day ÷ sequence steps (each prospect gets one email per
  *   step, so with 3 steps a third of volume goes to new prospects), capped by
@@ -89,6 +90,60 @@ export function addSendingDays(fromDate, sendingDays, scheduleDays) {
     return null;
 }
 
+/**
+ * Sends/day each active campaign gets from shared inboxes. Each inbox's limit
+ * is split evenly among the campaigns still taking volume; a campaign that hits
+ * its daily_limit stops taking, and what it leaves goes to the others on the
+ * next round (Instantly gives unused allowance to campaigns with sends due).
+ *
+ * @param {{ id: string, inboxes: { email: string, limit: number }[], cap: number }[]} campaigns
+ * @returns {Map<string, number>} campaign id → sends/day (unrounded)
+ */
+export function allocateInboxVolume(campaigns) {
+    const remaining = new Map();
+    const users = new Map();
+    for (const campaign of campaigns) {
+        for (const inbox of campaign.inboxes) {
+            remaining.set(inbox.email, inbox.limit);
+            if (!users.has(inbox.email)) users.set(inbox.email, []);
+            users.get(inbox.email).push(campaign.id);
+        }
+    }
+    const cap = new Map(campaigns.map((campaign) => [campaign.id, campaign.cap]));
+    const allocated = new Map(campaigns.map((campaign) => [campaign.id, 0]));
+    const open = new Set(campaigns.filter((campaign) => campaign.cap > 0 && campaign.inboxes.length).map((campaign) => campaign.id));
+
+    // Each round either fills every open campaign's offer or closes one, so
+    // campaigns.length + 1 rounds always settle it.
+    for (let round = 0; round <= campaigns.length && open.size; round += 1) {
+        const offers = new Map();
+        for (const [email, left] of remaining) {
+            const takers = users.get(email).filter((id) => open.has(id));
+            if (left <= 0 || !takers.length) continue;
+            for (const id of takers) {
+                if (!offers.has(id)) offers.set(id, []);
+                offers.get(id).push([email, left / takers.length]);
+            }
+        }
+        if (!offers.size) break;
+        let closed = false;
+        for (const id of [...open]) {
+            const offered = offers.get(id) || [];
+            const total = offered.reduce((sum, [, amount]) => sum + amount, 0);
+            const room = cap.get(id) - allocated.get(id);
+            const take = total > room ? room / total : 1;
+            if (take < 1 || total === 0) {
+                open.delete(id);
+                closed = true;
+            }
+            for (const [email, amount] of offered) remaining.set(email, remaining.get(email) - amount * take);
+            allocated.set(id, allocated.get(id) + total * take);
+        }
+        if (!closed) break;
+    }
+    return allocated;
+}
+
 function roundDays(value) {
     return Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
 }
@@ -130,6 +185,18 @@ export function computeSendingRunway({ campaigns, accounts, taggedEmails, backlo
         }
     }
 
+    const activeInboxesOf = (campaign) => [...campaignInboxes.get(String(campaign.id))]
+        .map((email) => accountByEmail.get(email))
+        .filter(isActiveAccount);
+    const allocated = allocateInboxVolume(activeCampaigns.map((campaign) => ({
+        id: String(campaign.id),
+        inboxes: activeInboxesOf(campaign).map((account) => ({
+            email: normalizeEmail(account.email),
+            limit: positiveNumber(account?.daily_limit) || 0
+        })),
+        cap: positiveNumber(campaign?.daily_limit) || Infinity
+    })));
+
     const warnings = [];
     const rows = [];
     for (const campaign of campaigns) {
@@ -141,26 +208,22 @@ export function computeSendingRunway({ campaigns, accounts, taggedEmails, backlo
         if (!active && !counts.notContacted && !counts.inSequence) continue;
 
         const inboxEmails = [...campaignInboxes.get(id)];
-        const activeInboxes = inboxEmails.map((email) => accountByEmail.get(email)).filter(isActiveAccount);
+        const activeInboxes = activeInboxesOf(campaign);
         const sharedInboxes = active
             ? activeInboxes.filter((account) => (campaignsPerInbox.get(normalizeEmail(account.email)) || 0) > 1).length
             : 0;
-        const inboxCapacity = activeInboxes.reduce((sum, account) => {
-            const limit = positiveNumber(account?.daily_limit) || 0;
-            const share = active ? (campaignsPerInbox.get(normalizeEmail(account.email)) || 1) : 1;
-            return sum + limit / share;
-        }, 0);
 
         const dailyLimit = positiveNumber(campaign?.daily_limit);
         const dailyMaxLeads = positiveNumber(campaign?.daily_max_leads);
         const stepCount = Array.isArray(campaign?.sequences?.[0]?.steps) ? campaign.sequences[0].steps.length : 0;
         const steps = stepCount || DEFAULT_STEPS;
-        const sendsPerDay = Math.floor(dailyLimit ? Math.min(inboxCapacity, dailyLimit) : inboxCapacity);
+        // Floating-point leftovers from the split can land a hair under an integer.
+        const sendsPerDay = active ? Math.floor((allocated.get(id) || 0) + 1e-6) : 0;
         const volumeNewLeads = Math.floor(sendsPerDay / steps);
         const newLeadsPerDay = dailyMaxLeads ? Math.min(dailyMaxLeads, volumeNewLeads) : volumeNewLeads;
         const limitedBy = dailyMaxLeads && dailyMaxLeads <= volumeNewLeads
             ? 'daily_max_leads'
-            : dailyLimit && dailyLimit <= inboxCapacity
+            : dailyLimit && sendsPerDay >= dailyLimit
                 ? 'campaign_daily_limit'
                 : 'inboxes';
         const scheduleDays = campaignScheduleDays(campaign);
