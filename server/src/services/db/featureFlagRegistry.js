@@ -187,6 +187,14 @@ export const FEATURE_FLAGS = [
         description: 'OpenAI model that writes e-commerce first lines (the product-prompt personalization). Applies to personalization batches that start after you save. Switch before a model\'s retirement date.'
     },
     {
+        key: 'siteOpeners',
+        group: 'pipeline',
+        type: 'boolean',
+        default: false,
+        label: 'First lines from store websites',
+        description: 'E-commerce first lines are written from the store\'s about page, then its homepage, then its products, using the first that gives a usable line; a store with none gets no first line. Replaces the product-prompt first line. Uses the first-line model above.'
+    },
+    {
         key: 'enrichmentRunner',
         group: 'pipeline',
         type: 'enum',

@@ -1286,6 +1286,7 @@ async function processJob(job) {
                         productPromptVersion: job.productPromptVersion || 'old',
                         productPromptProducts: Number.isFinite(job.productPromptProducts) ? job.productPromptProducts : 3,
                         model: personalizationModelFromFeatures(job.auditFeatures),
+                        siteOpeners: job.auditFeatures?.siteOpeners === true,
                         checkpoint: () => gate.checkpoint(),
                         onBatch: async (rows) => {
                             await upsertLeadRowsBatch({

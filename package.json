@@ -31,6 +31,7 @@
     "next": "16.0.10",
     "next-themes": "^0.4.6",
     "ngrok": "5.0.0-beta.2",
+    "node-html-parser": "^7.1.0",
     "openai": "^6.45.0",
     "p-limit": "^6.2.0",
     "pg": "^8.22.0",

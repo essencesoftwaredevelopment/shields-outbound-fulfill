@@ -134,6 +134,7 @@ export async function runPersonalizationBatch(ctx, batchDomains, batchOpts = {})
         productPromptVersion: ctx.options.productPromptVersion,
         productPromptProducts: ctx.options.productPromptProducts,
         model: personalizationModelFromFeatures(ctx.auditFeatures),
+        siteOpeners: ctx.auditFeatures?.siteOpeners === true,
         checkpoint: () => assertJobActive(ctx.jobId, ctx.agencyId),
         onBatch: async (batchRows) => {
             if (!batchRows?.length) return;

@@ -14,6 +14,7 @@ import {
     PERSONALIZATION_LLM_CONCURRENCY
 } from '../productFetchConfig.js';
 import { DEFAULT_PERSONALIZATION_MODEL, personalizationCostUsd } from '../../aiModels.js';
+import { createSiteOpener, SITE_OPENER_CONCURRENCY } from '../siteOpener/index.js';
 
 const dnsResolve4 = promisify(dns.resolve4);
 const dnsResolveCname = promisify(dns.resolveCname);
@@ -835,6 +836,108 @@ async function personalizeWithNewPromptFromShopify({
     };
 }
 
+/**
+ * First lines from the store's own website (features.siteOpeners): about page, then homepage,
+ * then /products.json; no passing line from any of them leaves the lead without one.
+ */
+async function personalizeFromSite({
+    inputCsv,
+    outputCsv,
+    apiKeys,
+    log,
+    model = NEW_PROMPT_MODEL,
+    concurrency = SITE_OPENER_CONCURRENCY,
+    onBatch = null,
+    checkpoint = null
+}) {
+    if (!apiKeys.openai) {
+        throw new Error('OpenAI API key required for personalization');
+    }
+    log?.(`Generating first lines from store websites (about, then homepage, then products; ${model})...`);
+
+    const rows = [];
+    await new Promise((resolve, reject) => {
+        fs.createReadStream(inputCsv)
+            .pipe(csvParse({ columns: true, trim: true }))
+            .on('data', (row) => {
+                if (row.shopify === 'Yes') rows.push(row);
+            })
+            .on('end', resolve)
+            .on('error', reject);
+    });
+
+    const writeStream = fs.createWriteStream(outputCsv);
+    const stringifier = csvStringify({
+        header: true,
+        columns: ['domain', 'url', 'title', 'description', 'date', 'first_line']
+    });
+    stringifier.pipe(writeStream);
+
+    const usage = { input: 0, output: 0, calls: 0 };
+    const opener = createSiteOpener({ apiKey: apiKeys.openai, model, log, usage });
+    const tiers = { about: 0, homepage: 0, products: 0, none: 0 };
+    let processed = 0;
+    let failed = 0;
+    const pendingBatch = [];
+    let flushChain = Promise.resolve();
+    const flush = () => {
+        if (!onBatch || !pendingBatch.length) return flushChain;
+        const batch = pendingBatch.splice(0, pendingBatch.length);
+        flushChain = flushChain.then(() => onBatch(batch));
+        return flushChain;
+    };
+
+    const limit = createConcurrencyLimit(concurrency);
+    reportPersonalizationProgress(log, 0, rows.length, { phase: 'generating' });
+
+    await Promise.all(rows.map((row) => limit(async () => {
+        if (checkpoint) await checkpoint();
+        const domain = normalizeHostname(row.domain || '');
+        if (!domain) return;
+        let result;
+        try {
+            result = await opener(domain);
+        } catch (err) {
+            failed += 1;
+            log?.(`Site opener failed for ${domain}: ${err?.message || err}`);
+            result = null;
+        }
+        processed += 1;
+        const line = result?.line || null;
+        tiers[result?.tier || 'none'] += 1;
+        stringifier.write({
+            domain,
+            url: `https://${domain}`,
+            title: result?.detail || '',
+            description: result?.tier || '',
+            date: '',
+            first_line: line || (result ? 'invalid' : '[Generation failed]')
+        });
+        if (line && onBatch) {
+            pendingBatch.push({ domain, personalization_first_line: line });
+            if (pendingBatch.length >= 50) await flush();
+        }
+        if (processed % 25 === 0 || processed === rows.length) {
+            reportPersonalizationProgress(log, processed, rows.length, {
+                phase: 'generating',
+                personalized: tiers.about + tiers.homepage + tiers.products,
+                failed,
+                cost: Number(personalizationCostUsd(model, usage.input, usage.output).toFixed(6))
+            });
+        }
+    })));
+
+    stringifier.end();
+    await new Promise((resolve) => writeStream.on('finish', resolve));
+    await flush();
+
+    const personalized = tiers.about + tiers.homepage + tiers.products;
+    const estimatedCost = personalizationCostUsd(model, usage.input, usage.output);
+    log?.(`Site openers complete: ${personalized}/${processed} lines (about ${tiers.about}, homepage ${tiers.homepage}, products ${tiers.products}, none ${tiers.none}${failed ? `, errors ${failed}` : ''}). ${usage.calls} model calls, ~$${estimatedCost.toFixed(4)}`);
+
+    return { personalized, processed, failed, tiers, estimatedCost: Number(estimatedCost.toFixed(6)) };
+}
+
 async function cleanProductData({ inputJson, outputCsv, log, maxBodyLength = 800, removeB2B = true }) {
     log?.(`Cleaning product data...${removeB2B ? '' : ' (B2B filter disabled)'}`);
 
@@ -1116,6 +1219,8 @@ export async function runPersonalization({
     productPromptProducts = 3,
     // Agency's personalizationModel; null uses NEW_PROMPT_MODEL.
     model = null,
+    // features.siteOpeners: write lines from the about page / homepage / products instead.
+    siteOpeners = false,
     skipShopifyDetection = false,
     onBatch = null,
     checkpoint = null
@@ -1146,6 +1251,31 @@ export async function runPersonalization({
             productsFetched: 0,
             personalized: 0,
             skipped: true
+        };
+    }
+
+    if (siteOpeners) {
+        const siteStats = await personalizeFromSite({
+            inputCsv: shopifyDetectionCsv,
+            outputCsv,
+            apiKeys,
+            log,
+            model: model || NEW_PROMPT_MODEL,
+            ...(Number.isFinite(concurrency) ? { concurrency: Math.max(1, concurrency) } : {}),
+            onBatch,
+            checkpoint
+        });
+        return {
+            processed: siteStats.personalized,
+            total: shopifyStats.total,
+            ['Shopify Stores']: shopifyStats.shopifyStores,
+            ['Personalized']: siteStats.personalized,
+            ['From About Page']: siteStats.tiers.about,
+            ['From Homepage']: siteStats.tiers.homepage,
+            ['From Products']: siteStats.tiers.products,
+            ['No Line']: siteStats.tiers.none,
+            cost: siteStats.estimatedCost,
+            ['Estimated Cost']: siteStats.estimatedCost
         };
     }
 
