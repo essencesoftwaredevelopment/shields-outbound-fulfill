@@ -1,0 +1,19 @@
+{
+  "gate": {
+    "name": "grounding",
+    "polarity": "positive",
+    "instructions": "Are factual claims supported by the store information, without invented sender experiences, relationships, circumstances, product use, or founder motives? Reject unsupported claims that imply firsthand service experience or confidently assert how an experience feels or turns out. Accept clearly qualified impressions or plausible inferences about usefulness, and ordinary reactions to browsing. Do not require evidence for every subjective opinion."
+  },
+  "predicates": {
+    "reason_for_interest": {
+      "sees": "context",
+      "polarity": "positive",
+      "instructions": "Does the line convey a believable reason for interest beyond an arbitrary feature and generic praise? Accept a grounded observation about the store's community role, range, presentation, or practical usefulness, even if the benefit is straightforward. A personal connection is not required. Reject mere website restatement, generic approval, or a product feature dressed up as a profound problem solved. Interest should feel like a genuine reaction, not a lesson to the founder."
+    },
+    "natural_delivery": {
+      "sees": "line",
+      "polarity": "positive",
+      "instructions": "Does the line sound spontaneous and conversational, rather than robotic, inflated, or awkwardly abstract? Accept informal wording, imperfect grammar, and natural questions. Reject strained phrasing, unexplained jargon, mechanical quotation of marketing copy, and formulaic praise followed by forced curiosity. Mentioning the site or expressing an impression of it is fine when it sounds natural. Do not reject a line merely for using a common opening phrase."
+    }
+  }
+}

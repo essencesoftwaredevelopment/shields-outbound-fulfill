@@ -1,0 +1,417 @@
+{
+  "seed": "opener-lab-v1",
+  "createdAt": "2026-12-10T01:41:05.915Z",
+  "counts": {
+    "optimisation": 70,
+    "holdout": 30,
+    "tiers": {
+      "thin": 21,
+      "medium": 27,
+      "rich": 52
+    }
+  },
+  "optimisation": [
+    {
+      "domain": "aminoz.com.au",
+      "tier": "rich"
+    },
+    {
+      "domain": "autoforgo.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "billboardbeverages.co",
+      "tier": "thin"
+    },
+    {
+      "domain": "botanixcloutier.ca",
+      "tier": "thin"
+    },
+    {
+      "domain": "chewyoulater.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "cliosilks.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "colibriusa.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "consciousconvert.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "dlumiere.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "drgolly.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "drinksashet.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "easternleaves.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "eatrealfoodeveryday.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "elitebiorecovery.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "erinroseboutique.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "exploreroam.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "fairwellcollective.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "flurriewellness.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "getcleanmatter.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "ginaitalian.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "gladhud.nu",
+      "tier": "rich"
+    },
+    {
+      "domain": "greatoceanwetsuits.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "hometownmercantile.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "hoochpickles.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "inanyc.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "inspiredesignsshop.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "ivanmed.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "jecabar.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "kavstyle.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "kondorpickleball.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "laek.co",
+      "tier": "rich"
+    },
+    {
+      "domain": "leighriceflowerco.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "livethumos.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "lucasoakley.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "mainandmerseyhomestore.ca",
+      "tier": "medium"
+    },
+    {
+      "domain": "maisonemali.fr",
+      "tier": "medium"
+    },
+    {
+      "domain": "mangiamarc.de",
+      "tier": "rich"
+    },
+    {
+      "domain": "marinedetailsupplyftlauderdale.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "maritimemeats.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "mindfulvessel.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "missionessentialgear.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "muhzabeauty.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "noirmedicalaesthetics.ca",
+      "tier": "rich"
+    },
+    {
+      "domain": "parkprintclub.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "pcmautomotive.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "pelliabeauty.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "phantomfarmsbrewing.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "pitboxusa.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "pothskin.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "rappid.run",
+      "tier": "medium"
+    },
+    {
+      "domain": "realpowerofmovement.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "revelrygoods.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "rocknstrollco.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "roofspace.de",
+      "tier": "medium"
+    },
+    {
+      "domain": "sagespacetechnologies.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "saltyhull.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "samayogahouse.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "sansarcculture.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "shopenergize.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "suburban.com.hk",
+      "tier": "rich"
+    },
+    {
+      "domain": "therockinghorse.ca",
+      "tier": "rich"
+    },
+    {
+      "domain": "therollinrust.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "tropicalhillbotanicals.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "uprooted.com.au",
+      "tier": "rich"
+    },
+    {
+      "domain": "vinearts.ca",
+      "tier": "medium"
+    },
+    {
+      "domain": "voorpositiviteit.nl",
+      "tier": "medium"
+    },
+    {
+      "domain": "willowsucculents.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "wylde.market",
+      "tier": "rich"
+    },
+    {
+      "domain": "yellowbirdfs.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "znutty.com",
+      "tier": "rich"
+    }
+  ],
+  "holdout": [
+    {
+      "domain": "247comics.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "agiftingtree.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "beautyandseoul.co.uk",
+      "tier": "rich"
+    },
+    {
+      "domain": "bigdogdistribution.ca",
+      "tier": "rich"
+    },
+    {
+      "domain": "campwimzi.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "candidbrewing.ca",
+      "tier": "thin"
+    },
+    {
+      "domain": "crumpetcashmere.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "cucobox.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "delvallecollection.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "fleurreverie.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "grass-science-seeds.co.uk",
+      "tier": "rich"
+    },
+    {
+      "domain": "jtgjewelry.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "junglekitchen.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "katherinecandle.us",
+      "tier": "rich"
+    },
+    {
+      "domain": "kisclean.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "lociwatch.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "lubs.com.br",
+      "tier": "medium"
+    },
+    {
+      "domain": "mangotech.store",
+      "tier": "rich"
+    },
+    {
+      "domain": "marcusandbeatty.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "mechtools.ca",
+      "tier": "rich"
+    },
+    {
+      "domain": "naturismecosmetics.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "nazariya.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "ohelloboston.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "powaboxing.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "prettyweirdofficial.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "sanayajewelry.com",
+      "tier": "thin"
+    },
+    {
+      "domain": "sennacase.com",
+      "tier": "medium"
+    },
+    {
+      "domain": "shoplescools.com",
+      "tier": "rich"
+    },
+    {
+      "domain": "theherbalalchemist.co",
+      "tier": "rich"
+    },
+    {
+      "domain": "timepieceperfection.com",
+      "tier": "medium"
+    }
+  ]
+}

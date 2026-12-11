@@ -1,0 +1,31 @@
+{
+  "source": "Written by the person who labels lines, 2026-12-10. Style references, not templates.",
+  "goodExamples": [
+    "My girlfriend actually struggles to find the right skincare for her sensitive skin, so your x25 fragrance-free formula really caught my attention as I was browsing around.",
+    "I saw your cotton sweat wicking golf pants got the red design nomination, that's amazing.",
+    "My husband sent me over your 'dada' t-shirt, I love the creativity! How'd you come up with that??",
+    "If you guys shipped to Europe I would be jumping on those jeans for my friend Áine. They look stunning"
+  ],
+  "principles": [
+    "The key difference from failed lines: a good line communicates a believable reason for being interested, rather than picking an arbitrary product and commenting on one of its characteristics.",
+    "It feels spontaneous, conversational and human. It doesn't need to be grammatically perfect or sophisticated.",
+    "Not every line needs a personal anecdote. The anecdotes in the examples come from the sender's real life; a line must never invent one. The generator has no information about the sender, so it must find a believable reason in the store information itself."
+  ],
+  "rubric": [
+    "A good line has one main focus. Piling several concepts into one sentence (a product, a feature, a joke, an occasion) makes it hard to follow and fails.",
+    "It reads like a person wrote it. Facts are woven into a natural reaction, not listed up front; product or feature names are written the way a customer would say them, not copied in capitals from the site; no stacks of stats or numbers.",
+    "Stock openings such as \"Love that...\" are fine where they fit the sentence naturally. The problem is reaching for the same opening every time regardless of fit.",
+    "Everyday words such as love, appreciate, thoughtful, actually, feels, real and care are fine. The problem is leaning on the same word across many lines.",
+    "A personal connection is not required, though its absence can be the reason a weak line fails. Without one, the line needs something novel: an angle people don't usually notice, an understated or lightly humorous observation rather than a direct description, or a specific, detailed compliment that lifts up the founders or team (for example, that they clearly know their field).",
+    "A light personal stance, such as ending with \"like myself!\", is a welcome personal touch, not an invented anecdote. What fails is a made-up experience: claiming to have used the product or service, or describing a situation from the sender's life.",
+    "The line works as a compliment to the founder or what they built, and it ends on the compliment or on the detail that backs it up. A flat statement of what the store does, however accurate, is not a compliment and fails, as does ending on a neutral observation or an authoritative statement about how customers use something. One way that works, among others: say what the founder clearly cares about, backed by the specific thing you noticed on the site. Saying what they do and leaving the compliment implied (\"shows real care\", \"builds trust\", \"bringing producers to one place\") is a statement, not a compliment. The labeller's example: \"You curate coffees from multiple Indian roasters, bringing small regional producers to one accessible place\" is flat; \"It's amazing that you curate coffees from multiple Indian roasters and that you can bring small regional producers to one accessible place\" is what they want to hear.",
+    "A reaction such as \"made me smile\" needs an obvious reason in the line. Attached to a personal or sensitive topic (family, babies, health) without a clear link, it comes across as strange or even creepy.",
+    "Picturing a customer using the product is fine when it fits the product naturally and stays simple. It fails when it implies the sender has used the product or service, or when it adds an ill-defined situation.",
+    "Surprise (\"I wasn't expecting...\") has to be believable: don't express surprise at something normal for that kind of store.",
+    "A short take on why something works is tolerated only when the line is already strong: built on novel, specific, personal information about the founders or business (not technical product details). On a weak or generic observation, a teaching or authoritative tone fails.",
+    "Keep the compliment in proportion to what was noticed; overstatement for a small detail fails.",
+    "It is shaped the way people talk: a short, simple sentence where the point arrives early. A long setup before the main verb, such as an -ing phrase or a noun phrase packed with details, fails even when every word is accurate. Nobody says \"Curating an après-ski inspired edit with cozy Fair Isle knits and faux fur accents gives your shop a lovely, seasonal personality.\"",
+    "The notes beside rejected lines are not always the only reason the line failed."
+  ],
+  "rubricSource": "The labeller's answers to contradictions in their labels, 2026-12-10. Takes priority over older notes where they conflict. Points on everyday words and sentence shape added from the labeller's review of optimiser output, 2026-12-10. Compliment point extended 2026-12-10: flat statements fail; a compliment about what the founder cares about, backed by a detail seen on the site, is one option, not the target. Implied-compliment example added 2026-12-10 from the labeller's review of run-sol-4."
+}

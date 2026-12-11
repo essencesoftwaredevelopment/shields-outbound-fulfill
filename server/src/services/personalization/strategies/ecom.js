@@ -367,16 +367,16 @@ async function fetchProductSamples({ inputCsv, outputJson, outputFailures, log, 
     return { fetched: products.length, failed: failures.length };
 }
 
-function stripHtml(html) {
+export function stripHtml(html) {
     return html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function isB2B(text) {
+export function isB2B(text) {
     const lower = text.toLowerCase();
     return B2B_KEYWORDS.some(keyword => lower.includes(keyword));
 }
 
-function formatProductsForNewPrompt(products = []) {
+export function formatProductsForNewPrompt(products = []) {
     return products.map((p, idx) => {
         const title = String(p.title || '').trim() || '[No title]';
         const description = String(stripHtml(p.body_html || '') || '').trim().slice(0, 320);
@@ -386,7 +386,7 @@ Description: ${description || 'N/A'}`;
     }).join('\n\n');
 }
 
-function buildNewPrompt({ domain, productList }) {
+export function buildNewPrompt({ domain, productList }) {
     return `You are analyzing multiple products from a Shopify store (domain: ${domain}).
 
 Your task:
@@ -437,7 +437,7 @@ Output format (JSON):
 }`;
 }
 
-function parseNewPromptResponse(raw = '') {
+export function parseNewPromptResponse(raw = '') {
     const text = String(raw || '').trim();
     if (!text) return null;
 
