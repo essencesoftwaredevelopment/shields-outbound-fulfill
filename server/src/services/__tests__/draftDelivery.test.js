@@ -117,3 +117,51 @@ describe('forward send', () => {
         });
     });
 });
+
+describe('reply when the colleague the lead referred us to writes back', () => {
+    // Instantly files the colleague's answer under the lead's thread.
+    const colleagueReply = {
+        eaccount: 'michael@mehlman-med.com',
+        from_address_email: 'dean@school.edu',
+        from_address_json: [{ name: 'Pat Dean', address: 'dean@school.edu' }],
+        to_address_email_list: 'michael@mehlman-med.com'
+    };
+
+    it('replies to the sender, not the lead, without a model call', async () => {
+        let called = false;
+        const { delivery } = await decideDraftDelivery({
+            openaiKey: 'k', leadEmail: 'lead@school.edu', eaccount: 'michael@mehlman-med.com',
+            deps: { email: colleagueReply, createResponse: () => { called = true; } }
+        });
+        assert.equal(called, false);
+        assert.deepEqual([delivery.mode, delivery.replyTo, delivery.to], ['reply', 'dean@school.edu', []]);
+    });
+
+    it('lets the model Cc the lead, and never lists the sender twice', async () => {
+        const { delivery } = await decideDraftDelivery({
+            openaiKey: 'k', leadEmail: 'lead@school.edu', eaccount: 'michael@mehlman-med.com',
+            deps: {
+                email: { ...colleagueReply, cc_address_email_list: 'lead@school.edu' },
+                createResponse: async () => ({ output_text: JSON.stringify({ mode: 'reply', to: ['dean@school.edu'], cc: ['lead@school.edu'], reason: 'Keep Rhonda copied.' }) })
+            }
+        });
+        assert.deepEqual([delivery.mode, delivery.replyTo, delivery.to, delivery.cc], ['reply', 'dean@school.edu', [], ['lead@school.edu']]);
+    });
+
+    it('our own message as the anchor still means a reply to the lead', async () => {
+        const { delivery } = await decideDraftDelivery({
+            openaiKey: 'k', leadEmail: 'lead@school.edu', eaccount: 'michael@mehlman-med.com',
+            deps: { email: { from_address_email: 'michael@mehlman-med.com', to_address_email_list: 'lead@school.edu' } }
+        });
+        assert.equal(delivery.replyTo, 'lead@school.edu');
+    });
+
+    it('tells the writer who the reply is for', () => {
+        const parts = participantsFromEmail(colleagueReply, { eaccount: 'michael@mehlman-med.com' });
+        const block = deliveryPromptBlock({ mode: 'reply', to: [], cc: [], replyTo: 'dean@school.edu' }, parts, { leadEmail: 'lead@school.edu' });
+        assert.match(block, /reply to Pat Dean <dean@school\.edu>/);
+        assert.match(block, /not the lead/);
+        assert.equal(deliveryPromptBlock({ mode: 'reply', to: [], cc: [], replyTo: 'lead@school.edu' }, parts, { leadEmail: 'lead@school.edu' }), '');
+        assert.equal(serializeDelivery({ mode: 'reply', to: [], cc: [], replyTo: 'dean@school.edu' }).replyTo, 'dean@school.edu');
+    });
+});

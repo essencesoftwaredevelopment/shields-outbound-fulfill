@@ -36,6 +36,7 @@ import {
     resolveWarmFollowUpStatusConfig
 } from './warmFollowUpStatus.js';
 import { backfillLatestInboundThread } from './instantlyPollReconcile.js';
+import { buildInstantlyForwardPayload, sendInstantlyForward } from './instantlyState.js';
 import {
     decideDraftDelivery,
     deliveryPromptBlock,
@@ -1658,18 +1659,7 @@ export function normalizeForwardRecipients({ to, cc, bcc } = {}, { eaccount = nu
 }
 
 /** POST /api/v2/emails/forward body for a forward from the lead's thread. */
-export function buildInstantlyForwardPayload({ replyToUuid, eaccount, subject, html, text, recipients }) {
-    return {
-        reply_to_uuid: replyToUuid,
-        eaccount,
-        to_address_email_list: recipients.to.join(','),
-        subject,
-        body: { html, ...(text ? { text } : {}) },
-        ...(recipients.cc.length ? { cc_address_email_list: recipients.cc.join(',') } : {}),
-        ...(recipients.bcc.length ? { bcc_address_email_list: recipients.bcc.join(',') } : {}),
-        include_original_body: true
-    };
-}
+export { buildInstantlyForwardPayload };
 
 /** Instantly /emails/reply recipient fields; omitted when empty. */
 export function instantlyReplyRecipientFields({ to = [], cc = [], bcc = [] } = {}) {
@@ -1700,34 +1690,6 @@ export async function fetchInstantlyEmailSubject(apiKey, emailId) {
         return asTrimmedText(email?.subject || email?.email_subject || email?.reply_subject || null);
     } catch {
         return null;
-    } finally {
-        clearTimeout(timeoutId);
-    }
-}
-
-async function sendInstantlyForwardDirect(apiKey, forwardPayload) {
-    // No retry: a timeout may still have sent, and a forward must not go twice.
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), INSTANTLY_REQUEST_TIMEOUT_MS);
-    try {
-        const response = await fetch(`${INSTANTLY_API_BASE_URL}/api/v2/emails/forward`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${apiKey}`,
-                Accept: 'application/json',
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(forwardPayload),
-            signal: controller.signal
-        });
-        const payload = await response.json().catch(() => null);
-        if (!response.ok) {
-            const message = payload?.display_message || payload?.message || payload?.error || response.statusText;
-            const error = new Error(`Instantly forward failed (${response.status}): ${message}`);
-            error.statusCode = response.status >= 500 ? 502 : 400;
-            throw error;
-        }
-        return payload;
     } finally {
         clearTimeout(timeoutId);
     }
@@ -2720,6 +2682,8 @@ async function persistSentAutoResponderActivity(db, {
     parentReplyToUuid,
     renderedText,
     recipients = null,
+    recipientNames = null,
+    replyTarget = null,
     sendMode = 'reply'
 }) {
     const eventTimestamp = new Date().toISOString();
@@ -2735,8 +2699,19 @@ async function persistSentAutoResponderActivity(db, {
         parent_reply_to_uuid: parentReplyToUuid || null,
         interested_autoresponder_draft_id: draftId,
         send_mode: sendMode,
-        ...(sendMode === 'forward' && recipients?.to?.length ? { forward_to: recipients.to } : {}),
+        ...(sendMode === 'forward' && recipients?.to?.length
+            ? {
+                forward_to: recipients.to,
+                // Warm follow-ups go on to these people (followUpSender.resolveFollowUpDelivery).
+                forward_recipients: recipients.to.map((email) => ({ email, name: recipientNames?.get(email) || null })),
+                forward_origin_uuid: parentReplyToUuid || null
+            }
+            : {}),
         ...(sendMode !== 'forward' && recipients?.to?.length ? { additional_recipients: recipients.to } : {}),
+        // Replying to someone other than the lead: warm follow-ups write to them too.
+        ...(sendMode !== 'forward' && replyTarget && replyTarget !== String(leadEmail || '').toLowerCase()
+            ? { reply_to: replyTarget, reply_to_name: recipientNames?.get(replyTarget) || null }
+            : {}),
         ...(recipients?.cc?.length ? { cc: recipients.cc } : {}),
         ...(recipients?.bcc?.length ? { bcc: recipients.bcc } : {})
     };
@@ -2817,13 +2792,16 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
 
     // The reviewer's choice wins; with none (older clients), use the AI's.
     const sendMode = (mode || draft.delivery?.mode) === 'forward' ? 'forward' : 'reply';
+    // A reply reaches whoever wrote the email we answer: the lead, or a colleague
+    // they referred us to who now writes to us directly (draftDelivery.replyTo).
+    const replyTarget = String(draft.delivery?.replyTo || draft.lead_email || '').trim().toLowerCase() || null;
     const extraRecipients = sendMode === 'forward'
         ? normalizeForwardRecipients(
             recipients || { to: draft.delivery?.to || [], cc: draft.delivery?.cc || [] },
             { eaccount }
         )
         : normalizeReplyRecipients(recipients || {}, {
-            leadEmail: draft.lead_email,
+            leadEmail: replyTarget,
             eaccount
         });
 
@@ -2870,7 +2848,7 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
     const isHtml = /<\/?[a-z][\s\S]*>/i.test(renderedHtml);
     const outgoingHtml = isHtml ? decodeBasicHtmlEntities(renderedHtml) : plainTextToHtml(outgoingText);
     const replyResult = sendMode === 'forward'
-        ? await sendInstantlyForwardDirect(clientInstantlyKey, buildInstantlyForwardPayload({
+        ? await sendInstantlyForward(clientInstantlyKey, buildInstantlyForwardPayload({
             replyToUuid,
             eaccount,
             subject: resolvedSubject,
@@ -2903,11 +2881,18 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
             parentReplyToUuid: replyToUuid,
             renderedText: outgoingText,
             recipients: extraRecipients,
+            recipientNames: new Map(
+                (draft.delivery?.participants || [])
+                    .filter((p) => p?.email && p?.name)
+                    .map((p) => [String(p.email).toLowerCase(), p.name])
+            ),
+            replyTarget,
             sendMode
         });
-        // Warm follow-ups reply into the lead's thread; after a forward to someone
-        // else that would re-pitch the person who handed us off, so skip it.
-        if (sendMode !== 'forward') await persistWarmFollowUpAnchorFromAutoresponder(client, {
+        // Enroll the thread in warm follow-ups. After a forward they go on to the
+        // person we forwarded to, not the lead who handed us off
+        // (followUpSender.resolveFollowUpDelivery reads the event written above).
+        await persistWarmFollowUpAnchorFromAutoresponder(client, {
             draftId: draft.id,
             agencyId: draft.agency_id,
             clientId: draft.client_id,
@@ -2932,8 +2917,12 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
 
         // Best-effort Instantly status update ("Warm Follow Up" label) after the
         // send is committed: never blocks the response; outcome markers/logs are
-        // handled inside the service.
-        applyWarmFollowUpStatusAfterAutoresponderSend({
+        // handled inside the service. Only when the email went to the lead: the
+        // label sits on the lead, and Instantly automations keyed on it would
+        // email them after a handoff to a colleague.
+        const sentToLead = sendMode !== 'forward'
+            && (!replyTarget || replyTarget === String(draft.lead_email || '').trim().toLowerCase());
+        if (sentToLead) applyWarmFollowUpStatusAfterAutoresponderSend({
             draftId: draft.id,
             agencyId: draft.agency_id,
             clientId: draft.client_id,

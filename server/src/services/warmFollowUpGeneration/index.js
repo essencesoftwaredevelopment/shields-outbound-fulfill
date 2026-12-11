@@ -17,7 +17,10 @@ import {
     resolveTemplateVars,
     sanitizeHtml,
     sendRenderedFollowUp,
-    fetchThreadReplyMetadata
+    fetchThreadReplyMetadata,
+    deliveryRecipientNote,
+    resolveFollowUpDelivery,
+    varsForDelivery
 } from '../followUpSender.js';
 import { runFollowUpAgent } from './agent.js';
 import {
@@ -366,16 +369,19 @@ async function generateFollowUpWithAgent({ runId, agencyId, ctx, settings, resea
         throw new Error('No OpenAI API key configured for this agency.');
     }
     const threadMeta = await fetchThreadReplyMetadata(pool, ctx.contactId, ctx.campaignId);
-    const vars = await resolveTemplateVars(pool, ctx.contactId, ctx.campaignId, {
+    // After a referral, the email is written to the colleague we forwarded to.
+    const delivery = await resolveFollowUpDelivery(pool, ctx.contactId);
+    const vars = varsForDelivery(await resolveTemplateVars(pool, ctx.contactId, ctx.campaignId, {
         clientId: ctx.clientId,
         emailAccount: threadMeta.eaccount
-    });
+    }), delivery);
     const thread = await loadThreadContext(ctx.contactId, ctx.campaignId);
     const result = await runFollowUpAgent({
         ctx,
         settings,
         vars,
         thread,
+        recipientNote: deliveryRecipientNote(delivery, ctx.email),
         researchBrief,
         systemPrompt: renderTemplate(ctx.systemPrompt || '', vars),
         model: FOLLOW_UP_MODEL,
@@ -440,10 +446,12 @@ export async function generateFollowUpCopy({ runId, agencyId, researchBrief = nu
         });
     }
     const threadMeta = await fetchThreadReplyMetadata(pool, ctx.contactId, ctx.campaignId);
-    const vars = await resolveTemplateVars(pool, ctx.contactId, ctx.campaignId, {
+    const delivery = await resolveFollowUpDelivery(pool, ctx.contactId);
+    const recipientNote = deliveryRecipientNote(delivery, ctx.email);
+    const vars = varsForDelivery(await resolveTemplateVars(pool, ctx.contactId, ctx.campaignId, {
         clientId: ctx.clientId,
         emailAccount: threadMeta.eaccount
-    });
+    }), delivery);
     const renderedSystemPrompt = renderTemplate(ctx.systemPrompt || '', vars);
     const thread = await loadThreadContext(ctx.contactId, ctx.campaignId);
     const brief = researchBrief && typeof researchBrief === 'object' ? researchBrief : null;
@@ -458,6 +466,7 @@ export async function generateFollowUpCopy({ runId, agencyId, researchBrief = nu
             researchBrief: brief,
             threadSubject: thread.threadSubject,
             leadEmail: ctx.email,
+            recipientNote,
             firstName: vars.first_name || '',
             previousLeadMessage: thread.previousLeadMessage,
             previousOutbound: thread.previousOutbound,
@@ -473,6 +482,7 @@ export async function generateFollowUpCopy({ runId, agencyId, researchBrief = nu
                     researchBrief: brief,
                     threadSubject: thread.threadSubject,
                     leadEmail: ctx.email,
+                    recipientNote,
                     firstName: vars.first_name || '',
                     previousLeadMessage: thread.previousLeadMessage,
                     previousOutbound: thread.previousOutbound,

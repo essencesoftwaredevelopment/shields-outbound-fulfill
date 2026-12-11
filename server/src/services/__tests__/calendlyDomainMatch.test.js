@@ -12,12 +12,13 @@ import {
 afterEach(() => mock.restoreAll());
 
 /** Answers pool.query by which table the SQL reads; records every call. */
-function stubDb({ exact = [], settings = null, byDomain = [] }) {
+function stubDb({ exact = [], settings = null, byDomain = [], byForward = [] }) {
     const calls = [];
     mock.method(pool, 'query', async (sql, params) => {
         calls.push({ sql, params });
         if (sql.includes('FROM agency_settings')) return { rows: settings ? [settings] : [] };
         if (sql.includes('SPLIT_PART')) return { rows: byDomain };
+        if (sql.includes('forward_to')) return { rows: byForward };
         return { rows: exact };
     });
     return calls;
@@ -60,6 +61,21 @@ describe('resolveBookingContacts', () => {
         assert.deepEqual(result, { contacts: [{ id: 2 }, { id: 3 }], matchedBy: 'domain' });
         const domainCall = calls.find((c) => c.sql.includes('SPLIT_PART'));
         assert.deepEqual(domainCall.params.slice(0, 2), [33, 'urmc.rochester.edu']);
+    });
+
+    it('puts a referred colleague\'s booking on the lead who referred us, before any domain match', async () => {
+        const calls = stubDb({ settings: ON, byDomain: [{ id: 2 }, { id: 3 }], byForward: [{ id: 4 }] });
+        const result = await resolveBookingContacts('imaldonado@sanjuanbautista.edu', SCOPE);
+        assert.deepEqual(result, { contacts: [{ id: 4 }], matchedBy: 'forward' });
+        const forwardCall = calls.find((c) => c.sql.includes('forward_to'));
+        assert.deepEqual(forwardCall.params.slice(0, 3), ['agency-1', 'imaldonado@sanjuanbautista.edu', 33]);
+        assert.ok(!calls.some((c) => c.sql.includes('SPLIT_PART')));
+    });
+
+    it('matches a referred colleague even when same-domain matching is off', async () => {
+        stubDb({ settings: null, byForward: [{ id: 4 }] });
+        const result = await resolveBookingContacts('dean@school.edu', { agencyId: 'agency-1', clientId: 2 });
+        assert.deepEqual(result, { contacts: [{ id: 4 }], matchedBy: 'forward' });
     });
 
     it('does not match by domain when the client is not enabled', async () => {

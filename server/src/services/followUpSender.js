@@ -14,7 +14,7 @@
  */
 
 import { pool } from '../config/db.js';
-import { sendInstantlyReply } from './instantlyState.js';
+import { buildInstantlyForwardPayload, sendInstantlyForward, sendInstantlyReply } from './instantlyState.js';
 import { doNotEmailSql, isContactDoNotEmail } from './doNotEmail.js';
 import crypto from 'crypto';
 
@@ -179,6 +179,118 @@ export async function fetchThreadReplyMetadata(db, contactId, campaignId) {
         [contactId, campaignId]
     );
     return result.rows[0] || { reply_to_uuid: null, eaccount: null };
+}
+
+// ─── Who a follow-up goes to ─────────────────────────────────────────────────
+
+/** Outbound events that say how our last email in a thread went out. */
+const OUTBOUND_DELIVERY_SQL = `(
+    e.event_type IN ('interested_reply_sent', 'manual_reply_sent')
+    OR (e.event_type = 'email_sent' AND e.source = 'server_follow_up')
+)`;
+
+const HONORIFIC_RE = /^(dr|prof|professor|mr|mrs|ms|mx|miss|sir|dame)\.?$/i;
+
+/** "Dr. Irvin Maldonado" → { first: 'Irvin', last: 'Maldonado', full: 'Irvin Maldonado' }. */
+export function splitPersonName(name) {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    while (parts.length > 1 && HONORIFIC_RE.test(parts[0])) parts.shift();
+    if (parts.length === 1 && HONORIFIC_RE.test(parts[0])) parts.shift();
+    return { first: parts[0] || '', last: parts.slice(1).join(' '), full: parts.join(' ') };
+}
+
+/**
+ * How the next follow-up goes out, from the latest email we sent this person's
+ * thread. After the lead handed us to a colleague and we forwarded to them, the
+ * thread still belongs to the lead (Instantly files the forward, and any answer
+ * to it, under the lead), but our follow-ups keep going to the colleague as
+ * forwards. Once the colleague writes back and we reply to them, follow-ups are
+ * replies addressed to them. Returns:
+ *   { mode: 'reply' }                                  to the lead
+ *   { mode: 'reply', to, recipients: [{ email, name }] }   to a colleague
+ *   { mode: 'forward', to, recipients: [{ email, name }], forwardUuid, originUuid }
+ * forwardUuid is our last forwarded email (forwarding it carries our earlier
+ * note); originUuid is the lead's email the first forward came from.
+ */
+export function deliveryFromOutboundEvent(event) {
+    const payload = event?.payload || {};
+    if (payload.send_mode !== 'forward') {
+        const replyTo = String(payload.reply_to || '').trim().toLowerCase();
+        return replyTo
+            ? { mode: 'reply', to: [replyTo], recipients: [{ email: replyTo, name: payload.reply_to_name || null }] }
+            : { mode: 'reply' };
+    }
+    const to = (Array.isArray(payload.forward_to) ? payload.forward_to : [])
+        .map((email) => String(email || '').trim().toLowerCase())
+        .filter(Boolean);
+    if (!to.length) return { mode: 'reply' };
+    const names = new Map(
+        (Array.isArray(payload.forward_recipients) ? payload.forward_recipients : [])
+            .filter((r) => r?.email)
+            .map((r) => [String(r.email).toLowerCase(), r.name || null])
+    );
+    return {
+        mode: 'forward',
+        to,
+        recipients: to.map((email) => ({ email, name: names.get(email) || null })),
+        forwardUuid: payload.email_id || null,
+        originUuid: payload.forward_origin_uuid || payload.parent_reply_to_uuid || null
+    };
+}
+
+export async function resolveFollowUpDelivery(db, contactId) {
+    const result = await db.query(
+        `SELECT e.event_type, e.source, e.payload
+         FROM contact_instantly_events e
+         WHERE e.contact_id = $1
+           AND ${OUTBOUND_DELIVERY_SQL}
+         ORDER BY e.event_timestamp DESC, e.id DESC
+         LIMIT 1`,
+        [contactId]
+    );
+    return deliveryFromOutboundEvent(result.rows[0]);
+}
+
+/**
+ * Template vars for the person the follow-up is written to: on a forward, the
+ * name, email and booking prefill are the colleague's, not the lead's.
+ */
+export function varsForDelivery(vars, delivery) {
+    if (!delivery?.recipients?.length) return vars;
+    const recipient = delivery.recipients[0];
+    const name = splitPersonName(recipient.name);
+    const next = {
+        ...vars,
+        first_name: name.first,
+        last_name: name.last,
+        full_name: name.full,
+        email: recipient.email
+    };
+    return {
+        ...next,
+        booking_url: buildEssenceBookingUrl(next),
+        offer_url: buildEssenceOfferUrl(next, { utmCampaign: 'acq_build_offer' })
+    };
+}
+
+/** One line for the writer of a forwarded follow-up: who it goes to and why. */
+export function deliveryRecipientNote(delivery, leadEmail) {
+    if (!delivery?.recipients?.length) return '';
+    const people = delivery.recipients
+        .map((r) => (r.name ? `${r.name} <${r.email}>` : r.email))
+        .join(', ');
+    if (delivery.mode !== 'forward') {
+        return [
+            `This follow-up goes to ${people}, not to the lead.`,
+            `${leadEmail || 'The lead'} referred us to them; they wrote to us in this thread and our last email answered them.`,
+            'Write to them: greet them by name and follow up on that email.'
+        ].join(' ');
+    }
+    return [
+        `This follow-up goes to ${people}, not to the lead.`,
+        `${leadEmail || 'The lead'} referred us to them, and our last email went to them as a forward.`,
+        'Write to them: greet them by name and follow up on that email.'
+    ].join(' ');
 }
 
 // ─── Template rendering ───────────────────────────────────────────────────────
@@ -833,7 +945,8 @@ async function persistSentFollowUpActivity(db, {
     renderedSubject,
     renderedHtml,
     renderedText,
-    sendId
+    sendId,
+    delivery = null
 }) {
     const eventTimestamp = new Date().toISOString();
     const fingerprint = crypto
@@ -849,7 +962,18 @@ async function persistSentFollowUpActivity(db, {
         email_html: renderedHtml || null,
         email_id: sentReplyId || null,
         parent_reply_to_uuid: parentReplyToUuid || null,
-        follow_up_send_id: sendId
+        follow_up_send_id: sendId,
+        ...(delivery?.mode === 'forward'
+            ? {
+                send_mode: 'forward',
+                forward_to: delivery.to,
+                forward_recipients: delivery.recipients,
+                forward_origin_uuid: delivery.originUuid || null
+            }
+            : {}),
+        ...(delivery?.mode === 'reply' && delivery.recipients?.length
+            ? { reply_to: delivery.recipients[0].email, reply_to_name: delivery.recipients[0].name || null }
+            : {})
     };
 
     await db.query(
@@ -1087,10 +1211,33 @@ export async function persistWarmFollowUpAnchorFromAutoresponder(db, {
 // ─── Sending ─────────────────────────────────────────────────────────────────
 
 /**
+ * Forward a follow-up to the people the lead referred us to. Forwards our last
+ * forwarded email; if Instantly refuses that one (a 4xx, so nothing went out),
+ * forwards the lead's original email instead. Never retried after a timeout or
+ * 5xx: it may already have gone.
+ */
+async function forwardFollowUp(apiKey, { delivery, eaccount, subject, html, text, logger = () => {} }) {
+    const recipients = { to: delivery.to, cc: [], bcc: [] };
+    const send = (uuid) => sendInstantlyForward(apiKey, buildInstantlyForwardPayload({
+        replyToUuid: uuid, eaccount, subject, html, text, recipients
+    }));
+    const primary = delivery.forwardUuid || delivery.originUuid;
+    try {
+        return await send(primary);
+    } catch (error) {
+        const status = Number(error?.instantlyStatus);
+        const refused = status >= 400 && status < 500 && status !== 429;
+        if (!refused || !delivery.originUuid || delivery.originUuid === primary) throw error;
+        logger(`[follow-up] Forward of ${primary} refused (${status}); forwarding the lead's email ${delivery.originUuid} instead`);
+        return send(delivery.originUuid);
+    }
+}
+
+/**
  * Send a single follow-up reply via Instantly and record the outcome.
  */
 async function sendFollowUpForProspect({
-    prospect, script, vars, apiKey, agencyId, clientId, sentForDate, logger, dryRun
+    prospect, script, vars, apiKey, agencyId, clientId, sentForDate, logger, dryRun, delivery = null
 }) {
     const renderedSubject = prospect.thread_subject || null;
     const rawHtml = renderTemplate(script.html_template, vars);
@@ -1110,7 +1257,8 @@ async function sendFollowUpForProspect({
         clientId,
         sentForDate,
         logger,
-        dryRun
+        dryRun,
+        delivery
     });
 }
 
@@ -1129,10 +1277,15 @@ export async function sendRenderedFollowUp({
     clientId,
     sentForDate,
     logger,
-    dryRun = false
+    dryRun = false,
+    delivery = null
 }) {
     const { contact_id: contactId, campaign_id: campaignId, company_id: companyId,
-            instantly_lead_id: instantlyLeadId, email, instantly_campaign_id: instantlyCampaignId } = prospect;
+            instantly_lead_id: instantlyLeadId, instantly_campaign_id: instantlyCampaignId } = prospect;
+    const sendDelivery = delivery || await resolveFollowUpDelivery(pool, contactId);
+    const forwarding = sendDelivery.mode === 'forward';
+    // Who actually receives it, for logs.
+    const email = sendDelivery.to?.length ? sendDelivery.to.join(', ') : prospect.email;
 
     // Last line of defence for every follow-up send, static or AI.
     if (await isContactDoNotEmail(pool, contactId)) {
@@ -1146,6 +1299,10 @@ export async function sendRenderedFollowUp({
         const meta = await fetchThreadReplyMetadata(pool, contactId, campaignId);
         replyToUuid = replyToUuid || meta.reply_to_uuid;
         eaccount = eaccount || meta.eaccount;
+    }
+    if (forwarding) {
+        // Forward our last forward, so their copy carries our earlier note.
+        replyToUuid = sendDelivery.forwardUuid || sendDelivery.originUuid || null;
     }
 
     const sendId = await persistSend(pool, {
@@ -1181,14 +1338,22 @@ export async function sendRenderedFollowUp({
 
     try {
         // Instantly requires `subject` on /emails/reply even when continuing a thread.
-        const replyPayload = {
-            reply_to_uuid: replyToUuid,
-            eaccount,
-            subject: String(renderedSubject || '').trim() || 'Re:',
-            body: { html: renderedHtml, text: renderedText },
-        };
-
-        const replyResult = await sendInstantlyReply(apiKey, replyPayload);
+        const subject = String(renderedSubject || '').trim() || 'Re:';
+        const replyResult = forwarding
+            ? await forwardFollowUp(apiKey, {
+                delivery: sendDelivery,
+                eaccount,
+                subject,
+                html: renderedHtml,
+                text: renderedText,
+                logger
+            })
+            : await sendInstantlyReply(apiKey, {
+                reply_to_uuid: replyToUuid,
+                eaccount,
+                subject,
+                body: { html: renderedHtml, text: renderedText },
+            });
 
         await updateSendOutcome(pool, sendId, { status: 'sent', retryable: false });
         await persistSentFollowUpActivity(pool, {
@@ -1198,16 +1363,18 @@ export async function sendRenderedFollowUp({
             campaignId,
             instantlyCampaignId,
             instantlyLeadId,
-            email,
+            // The thread stays the lead's, even when the email went to someone they referred us to.
+            email: prospect.email,
             eaccount,
             parentReplyToUuid: replyToUuid,
             sentReplyId: replyResult?.id || replyResult?.email_id || null,
             renderedSubject,
             renderedHtml,
             renderedText,
-            sendId
+            sendId,
+            delivery: sendDelivery
         });
-        logger(`[follow-up] Sent to ${email} (contact=${contactId}) subject="${renderedSubject || '(thread subject)'}"`);
+        logger(`[follow-up] ${forwarding ? 'Forwarded' : 'Sent'} to ${email} (contact=${contactId}) subject="${renderedSubject || '(thread subject)'}"`);
         return { sent: true, sendId };
     } catch (err) {
         const retryable = err?.retryable === true;
@@ -1354,11 +1521,13 @@ export async function runFollowUpsForClient({
         }
 
         let vars;
+        let delivery;
         try {
-            vars = await resolveTemplateVars(pool, prospect.contact_id, prospect.campaign_id, {
+            delivery = await resolveFollowUpDelivery(pool, prospect.contact_id);
+            vars = varsForDelivery(await resolveTemplateVars(pool, prospect.contact_id, prospect.campaign_id, {
                 clientId,
                 emailAccount: prospect.eaccount || null
-            });
+            }), delivery);
         } catch (err) {
             logger(`[follow-up] Failed to resolve vars for contact=${prospect.contact_id}: ${err.message}`);
             summary.skipped += 1;
@@ -1367,7 +1536,7 @@ export async function runFollowUpsForClient({
 
         const result = await sendFollowUpForProspect({
             prospect, script, vars, apiKey: instantlyKey,
-            agencyId, clientId, sentForDate, dryRun, logger
+            agencyId, clientId, sentForDate, dryRun, logger, delivery
         });
 
         if (result.sent) summary.sent += 1;

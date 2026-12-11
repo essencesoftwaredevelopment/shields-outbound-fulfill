@@ -7,8 +7,12 @@
  * Mishra"), the right email goes to the colleague instead: POST
  * /api/v2/emails/forward takes an explicit `to_address_email_list`.
  *
+ * A reply goes to whoever wrote the email we answer. That is usually the lead,
+ * but after a handoff it can be the colleague they referred us to: Instantly
+ * files the colleague's answer under the lead's thread. `replyTo` records who.
+ *
  * Before the reply is written, the model picks the delivery:
- *   - reply:   to the lead, optionally adding people from the thread on To/Cc
+ *   - reply:   to the sender, optionally adding people from the thread on To/Cc
  *   - forward: to people from the thread, optionally Cc'ing the lead
  * It can only choose addresses that appear on the lead's latest email (From,
  * To, Cc). The drafting model is then told who it is writing to, and the
@@ -63,9 +67,21 @@ function namesFromJson(list) {
     return names;
 }
 
-/** The default: answer the lead in the existing thread, nobody else. */
-export function defaultDelivery(reason = 'Only the lead is on this email.') {
-    return { mode: 'reply', to: [], cc: [], reason, decidedBy: 'default' };
+/** The default: answer the sender (the lead, unless given) in the existing thread, nobody else. */
+export function defaultDelivery(reason = 'Only the lead is on this email.', replyTo = null) {
+    return { mode: 'reply', to: [], cc: [], replyTo: normalizeEmail(replyTo) || null, reason, decidedBy: 'default' };
+}
+
+/**
+ * Who a reply to this email reaches: its sender, unless that is one of our own
+ * mailboxes (then the lead).
+ */
+export function replyTargetFromEmail(email, { leadEmail = null, eaccount = null } = {}) {
+    const lead = normalizeEmail(leadEmail);
+    const sender = normalizeEmail(email?.from_address_email);
+    const own = normalizeEmail(eaccount || email?.eaccount);
+    if (!sender || sender === own || (own && emailDomain(sender) === emailDomain(own))) return lead || null;
+    return sender;
 }
 
 /**
@@ -121,14 +137,15 @@ export async function fetchInstantlyEmail(apiKey, emailId, { fetchImpl = fetch }
  * `allowed`, when given, restricts recipients to those addresses (model output);
  * the reviewer's own edits pass no allow-list.
  */
-export function sanitizeDelivery(raw, { leadEmail, eaccount = null, allowed = null } = {}) {
+export function sanitizeDelivery(raw, { leadEmail, eaccount = null, allowed = null, replyTo = null } = {}) {
     const lead = normalizeEmail(leadEmail);
     const own = normalizeEmail(eaccount);
+    const target = normalizeEmail(replyTo) || lead;
     const allowSet = allowed ? new Set(allowed.map(normalizeEmail).filter(Boolean)) : null;
     const mode = DELIVERY_MODES.includes(raw?.mode) ? raw.mode : 'reply';
     const taken = new Set([own].filter(Boolean));
-    // On a reply the lead is the implicit To; never list them again.
-    if (mode === 'reply' && lead) taken.add(lead);
+    // On a reply the sender is the implicit To; never list them again.
+    if (mode === 'reply' && target) taken.add(target);
     const claim = (list) => (Array.isArray(list) ? list : [])
         .map(normalizeEmail)
         .filter((email) => {
@@ -142,9 +159,9 @@ export function sanitizeDelivery(raw, { leadEmail, eaccount = null, allowed = nu
     const reason = asText(raw?.reason).slice(0, REASON_LIMIT) || null;
     if (mode === 'forward' && !to.length) {
         // A forward with nobody on To is not sendable: fall back to replying.
-        return { ...defaultDelivery(reason || 'Forward had no recipient.'), decidedBy: raw?.decidedBy || 'default' };
+        return { ...defaultDelivery(reason || 'Forward had no recipient.', target), decidedBy: raw?.decidedBy || 'default' };
     }
-    return { mode, to, cc, reason, decidedBy: raw?.decidedBy || null };
+    return { mode, to, cc, replyTo: mode === 'reply' ? (target || null) : null, reason, decidedBy: raw?.decidedBy || null };
 }
 
 const DELIVERY_SCHEMA = {
@@ -163,8 +180,9 @@ const DELIVERY_INSTRUCTIONS = [
     'You decide who our next email in a sales thread should go to. You do not write the email.',
     '',
     'Options:',
-    '- "reply": answer the lead in the same thread. The lead always receives it. Put anyone else who',
-    '  should also receive it in "to" or "cc".',
+    '- "reply": answer the sender of the latest email in the same thread. The sender always receives it.',
+    '  Usually that is the lead; it can also be a colleague the lead referred us to, now writing to us',
+    '  directly. Put anyone else who should also receive it in "to" or "cc".',
     '- "forward": send to someone other than the lead, with the earlier thread included below our note.',
     '  Use it when the lead hands the conversation to a colleague ("routing to", "looping in X, who',
     '  handles this", "please speak with X") and is not themselves asking for anything. Put the',
@@ -172,26 +190,32 @@ const DELIVERY_INSTRUCTIONS = [
     '',
     'Rules:',
     '- Choose only addresses from the participant list. Never invent or guess an address.',
-    '- If the lead asks for something themselves (a call, information, a demo), use "reply", even when',
+    '- If the sender asks for something themselves (a call, information, a demo), use "reply", even when',
     '  they also copy a colleague; add the colleague to "cc" when they were copied.',
     '- If nobody besides the lead is relevant, use "reply" with empty "to" and "cc".',
     '- "reason": one short sentence for the human reviewer.'
 ].join('\n');
 
-function buildDeliveryInput({ leadEmail, leadMessage, participants, threadSubject }) {
+function buildDeliveryInput({ leadEmail, replyTo, leadMessage, participants, threadSubject }) {
+    const lead = normalizeEmail(leadEmail);
     const lines = participants.map((p) => {
         const label = p.name ? `${p.name} <${p.email}>` : p.email;
-        const tags = [p.role, p.email === normalizeEmail(leadEmail) ? 'the lead' : null].filter(Boolean);
+        const tags = [
+            p.role,
+            p.email === lead ? 'the lead' : null,
+            p.email === replyTo && replyTo !== lead ? 'sender: a reply goes to them' : null
+        ].filter(Boolean);
         return `- ${label} (${tags.join(', ')})`;
     });
     return [
         `Lead: ${leadEmail}`,
+        replyTo && replyTo !== lead ? `Latest email is from ${replyTo}, not the lead.` : '',
         threadSubject ? `Subject: ${threadSubject}` : '',
         '',
-        'Participants on the lead\'s latest email (our own mailboxes removed):',
+        'Participants on the latest email (our own mailboxes removed):',
         ...lines,
         '',
-        'Lead\'s latest message:',
+        'Latest message:',
         asText(leadMessage).slice(0, MESSAGE_LIMIT) || '(no text)'
     ].filter((line) => line !== null).join('\n');
 }
@@ -217,12 +241,16 @@ export async function decideDraftDelivery({
             ? deps.email
             : await fetchInstantlyEmail(instantlyKey, replyToUuid);
         const participants = participantsFromEmail(email, { eaccount });
-        const others = participants.filter((p) => p.email !== lead);
+        const replyTo = replyTargetFromEmail(email, { leadEmail: lead, eaccount }) || lead;
+        const others = participants.filter((p) => p.email !== replyTo);
         if (!others.length) {
-            return { delivery: defaultDelivery(), participants };
+            const reason = replyTo === lead
+                ? 'Only the lead is on this email.'
+                : `Replying to ${replyTo}, who wrote the latest email.`;
+            return { delivery: defaultDelivery(reason, replyTo), participants };
         }
         if (!openaiKey) {
-            return { delivery: defaultDelivery('No OpenAI key to decide recipients.'), participants };
+            return { delivery: defaultDelivery('No OpenAI key to decide recipients.', replyTo), participants };
         }
         const create = deps.createResponse || ((params) => new OpenAI({ apiKey: openaiKey }).responses.create(params));
         const response = await create({
@@ -230,6 +258,7 @@ export async function decideDraftDelivery({
             instructions: DELIVERY_INSTRUCTIONS,
             input: buildDeliveryInput({
                 leadEmail: lead,
+                replyTo,
                 leadMessage: leadMessage || email?.body?.text || email?.content_preview,
                 participants,
                 threadSubject
@@ -239,7 +268,7 @@ export async function decideDraftDelivery({
         const parsed = JSON.parse(response?.output_text || '{}');
         const delivery = sanitizeDelivery(
             { ...parsed, decidedBy: 'ai' },
-            { leadEmail: lead, eaccount, allowed: participants.map((p) => p.email) }
+            { leadEmail: lead, eaccount, replyTo, allowed: participants.map((p) => p.email) }
         );
         return { delivery, participants };
     } catch (error) {
@@ -255,9 +284,11 @@ function labelFor(email, participants) {
 
 /** Instruction block for the drafting model, or '' for a plain reply to the lead. */
 export function deliveryPromptBlock(delivery, participants = [], { leadEmail = null } = {}) {
-    if (!delivery || (delivery.mode === 'reply' && !delivery.to.length && !delivery.cc.length)) return '';
-    const list = (emails) => emails.map((email) => labelFor(email, participants)).join(', ');
     const lead = normalizeEmail(leadEmail);
+    const replyTo = normalizeEmail(delivery?.replyTo);
+    const toSomeoneElse = delivery?.mode === 'reply' && replyTo && lead && replyTo !== lead;
+    if (!delivery || (delivery.mode === 'reply' && !delivery.to.length && !delivery.cc.length && !toSomeoneElse)) return '';
+    const list = (emails) => emails.map((email) => labelFor(email, participants)).join(', ');
     if (delivery.mode === 'forward') {
         return [
             'DELIVERY (already decided; write for it):',
@@ -271,7 +302,9 @@ export function deliveryPromptBlock(delivery, participants = [], { leadEmail = n
     }
     return [
         'DELIVERY (already decided; write for it):',
-        'This is a reply to the lead in the existing thread.',
+        toSomeoneElse
+            ? `This is a reply to ${labelFor(replyTo, participants)}, who wrote the latest email; ${labelFor(lead, participants)} is the lead who first answered us. Write to ${labelFor(replyTo, participants)}, not the lead.`
+            : 'This is a reply to the lead in the existing thread.',
         delivery.to.length ? `Also on To: ${list(delivery.to)}.` : '',
         delivery.cc.length ? `Cc: ${list(delivery.cc)}.` : '',
         'Address the greeting to everyone on To.'
@@ -285,6 +318,7 @@ export function serializeDelivery(delivery, participants = []) {
         mode: delivery.mode,
         to: delivery.to,
         cc: delivery.cc,
+        replyTo: delivery.replyTo || null,
         reason: delivery.reason || null,
         decidedBy: delivery.decidedBy || null,
         participants: (participants || []).map((p) => ({ email: p.email, name: p.name || null, role: p.role }))

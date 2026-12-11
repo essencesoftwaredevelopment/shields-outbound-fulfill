@@ -52,7 +52,7 @@ import {
     resolveTemplateVars,
     sanitizeHtml
 } from '../services/followUpSender.js';
-import { runFollowUpsForClient } from '../services/followUpSender.js';
+import { resolveFollowUpDelivery, runFollowUpsForClient, varsForDelivery } from '../services/followUpSender.js';
 import {
     getCleanupSettings,
     getLatestCleanupRun,
@@ -1732,10 +1732,11 @@ router.post('/clients/:clientId/follow-up-preview', requireAuth, async (req, res
             });
         }
 
-        const vars = await resolveTemplateVars(pool, contactId, resolvedCampaignId, {
+        // Same addressee as the real send: the referred colleague after a forward.
+        const vars = varsForDelivery(await resolveTemplateVars(pool, contactId, resolvedCampaignId, {
             clientId: sqlClientId,
             emailAccount
-        });
+        }), await resolveFollowUpDelivery(pool, contactId));
         const rawHtml = renderTemplate(templateHtml, vars);
         const renderedHtml = sanitizeHtml(rawHtml);
         const renderedText = templateText

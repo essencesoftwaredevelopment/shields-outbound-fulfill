@@ -61,7 +61,7 @@ type ReviewDraft = {
     } | null;
     /** Close.com lead (dialer); url null = Close is on but the lead isn't in yet. */
     close?: { url: string | null; enabled: boolean } | null;
-    /** Who the AI chose to send to: a reply to the lead, or a forward to someone they named. */
+    /** Who the AI chose to send to: a reply to the sender, or a forward to someone the lead named. */
     delivery?: DraftDelivery | null;
 };
 
@@ -69,6 +69,8 @@ type DraftDelivery = {
     mode: "reply" | "forward";
     to: string[];
     cc: string[];
+    /** Who a reply reaches: the sender of the email we answer (the lead, or a colleague they referred us to). */
+    replyTo?: string | null;
     reason: string | null;
     decidedBy: "ai" | "default" | string | null;
     participants?: { email: string; name: string | null; role: string }[];
@@ -990,6 +992,9 @@ export default function InterestedAutoResponderReviewPage() {
     const editorLocked = sendSuccess || regenerating;
     const actionsBusy = sending || regenerating || archiving;
     const recipientsLocked = sendSuccess || sending;
+    const replyTarget = draft?.delivery?.replyTo || draft?.leadEmail || "";
+    const replyGoesToColleague = Boolean(replyTarget)
+        && replyTarget.toLowerCase() !== String(draft?.leadEmail || "").toLowerCase();
     const invalidRecipients = [
         ...splitRecipients(extraTo).invalid,
         ...(showCc ? splitRecipients(cc).invalid : []),
@@ -1254,7 +1259,7 @@ export default function InterestedAutoResponderReviewPage() {
                                     tone="light"
                                 />
                             )}
-                            {/* Recipients: a reply always goes to the lead (Instantly can't drop it); a forward goes only to who is listed */}
+                            {/* Recipients: a reply always goes to the sender of the email we answer (Instantly can't drop them); a forward goes only to who is listed */}
                             <div className="ar-recipients">
                                 <div className="ar-recipients__mode" role="radiogroup" aria-label="Send as">
                                     {(["reply", "forward"] as const).map((mode) => (
@@ -1278,8 +1283,13 @@ export default function InterestedAutoResponderReviewPage() {
                                     <span className="ar-recipients__label">To</span>
                                     <div className="ar-recipients__field">
                                         {sendMode === "reply" && (
-                                            <span className="ar-recipients__chip" title="The lead always receives the reply">
-                                                {draft.leadEmail}
+                                            <span
+                                                className="ar-recipients__chip"
+                                                title={replyGoesToColleague
+                                                    ? "Wrote the latest email, so always receives the reply"
+                                                    : "The lead always receives the reply"}
+                                            >
+                                                {replyTarget}
                                             </span>
                                         )}
                                         <input
@@ -1342,6 +1352,11 @@ export default function InterestedAutoResponderReviewPage() {
                                             />
                                         </div>
                                     </div>
+                                )}
+                                {sendMode === "reply" && replyGoesToColleague && (
+                                    <p className="ar-recipients__hint">
+                                        {replyTarget} wrote the latest email, so the reply goes to them, not the lead ({draft.leadEmail}). Add the lead on Cc to keep them in the loop.
+                                    </p>
                                 )}
                                 {sendMode === "forward" && (
                                     <p className="ar-recipients__hint">

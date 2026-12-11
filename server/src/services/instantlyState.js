@@ -3214,6 +3214,60 @@ export async function sendInstantlyReply(apiKey, replyPayload) {
     });
 }
 
+/**
+ * POST /api/v2/emails/forward body. `replyToUuid` is the email being forwarded;
+ * its body is quoted under ours. recipients: { to, cc, bcc } arrays.
+ */
+export function buildInstantlyForwardPayload({ replyToUuid, eaccount, subject, html, text, recipients }) {
+    const cc = recipients.cc || [];
+    const bcc = recipients.bcc || [];
+    return {
+        reply_to_uuid: replyToUuid,
+        eaccount,
+        to_address_email_list: recipients.to.join(','),
+        subject,
+        body: { html, ...(text ? { text } : {}) },
+        ...(cc.length ? { cc_address_email_list: cc.join(',') } : {}),
+        ...(bcc.length ? { bcc_address_email_list: bcc.join(',') } : {}),
+        include_original_body: true
+    };
+}
+
+/**
+ * Send a forward. Never retried: a timeout may still have sent, and a forward
+ * must not go twice. Errors carry `statusCode` (502 for Instantly 5xx, else 400,
+ * for HTTP routes) and `instantlyStatus` (Instantly's own status, unset on a
+ * timeout or network error).
+ */
+export async function sendInstantlyForward(apiKey, forwardPayload) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), INSTANTLY_REQUEST_TIMEOUT_MS);
+    try {
+        const response = await fetch(`${INSTANTLY_API_BASE_URL}/api/v2/emails/forward`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${apiKey}`,
+                Accept: 'application/json',
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(forwardPayload),
+            signal: controller.signal
+        });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+            const message = payload?.display_message || payload?.message || payload?.error || response.statusText;
+            const error = new Error(`Instantly forward failed (${response.status}): ${message}`);
+            error.statusCode = response.status >= 500 ? 502 : 400;
+            error.instantlyStatus = response.status;
+            error.retryable = false;
+            throw error;
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
 const LEAD_LABELS_PAGE_LIMIT = 100;
 const LEAD_LABELS_MAX_PAGES = 10;
 

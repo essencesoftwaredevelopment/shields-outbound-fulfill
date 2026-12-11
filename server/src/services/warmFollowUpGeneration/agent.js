@@ -75,7 +75,8 @@ export async function runFollowUpAgent({
     researchBrief,
     systemPrompt,
     model,
-    reasoningEffort
+    reasoningEffort,
+    recipientNote = ''
 }) {
     const [history, threadMessages] = await Promise.all([
         loadTouchHistory(ctx.contactId, ctx.clientId),
@@ -101,6 +102,7 @@ export async function runFollowUpAgent({
             maxTouches: ctx.agentMaxTouches,
             campaignName: ctx.campaignName,
             leadEmail: ctx.email,
+            recipientNote,
             firstName: vars.first_name,
             website: domain ? `https://${domain}` : '',
             threadSubject: thread.threadSubject,

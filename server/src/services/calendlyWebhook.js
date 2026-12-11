@@ -216,14 +216,57 @@ async function findContactsByEmailDomain(email, { clientId }) {
 }
 
 /**
- * Contacts a booking belongs to: the lead with the booker's email, else (for
- * clients with features.calendlyDomainMatch) every lead at the booker's
+ * Leads whose thread we forwarded to this person after the lead referred us to
+ * them. The thread, and its warm follow-ups, stay on the lead's contact, so the
+ * colleague's booking has to land there to stop them.
+ */
+async function findContactsForwardedTo(email, { agencyId, clientId = null }) {
+    const params = [agencyId, email];
+    let clientClause = '';
+    if (clientId) {
+        params.push(clientId);
+        clientClause = `AND e.client_id = $${params.length}`;
+    }
+    params.push(DOMAIN_MATCH_MAX_CONTACTS);
+    const result = await pool.query(
+        `SELECT c.id, c.agency_id, c.client_id, c.full_name, c.email,
+                co.domain_normalized AS domain,
+                ci.uses_klaviyo
+         FROM (
+             SELECT e.contact_id, MAX(e.event_timestamp) AS forwarded_at
+             FROM contact_instantly_events e
+             WHERE e.agency_id = $1
+               ${clientClause}
+               AND e.event_type = 'interested_reply_sent'
+               AND e.contact_id IS NOT NULL
+               AND e.payload->>'send_mode' = 'forward'
+               AND e.payload->'forward_to' ? $2
+             GROUP BY e.contact_id
+         ) fwd
+         JOIN contacts c ON c.id = fwd.contact_id
+         LEFT JOIN companies co ON co.id = c.company_id
+         LEFT JOIN contact_insights ci ON ci.contact_id = c.id
+         ORDER BY fwd.forwarded_at DESC
+         LIMIT $${params.length}`,
+        params
+    );
+    return result.rows;
+}
+
+/**
+ * Contacts a booking belongs to: the lead with the booker's email, else any
+ * lead who referred us to the booker (we forwarded their thread to them), else
+ * (for clients with features.calendlyDomainMatch) every lead at the booker's
  * company domain. Same-domain matching needs a known client, so only the
  * per-client webhook URL uses it.
  */
 async function resolveBookingContacts(email, scope = {}) {
     const contact = await findContactByEmail(email, scope);
     if (contact) return { contacts: [contact], matchedBy: 'email' };
+    if (email && scope.agencyId) {
+        const referrers = await findContactsForwardedTo(email, scope);
+        if (referrers.length) return { contacts: referrers, matchedBy: 'forward' };
+    }
     if (!email || !scope.agencyId || !scope.clientId || !companyEmailDomain(email)) {
         return { contacts: [], matchedBy: null };
     }
@@ -280,12 +323,12 @@ function buildTimelineFingerprint({ inviteeUri, email, startTime, timelineEventT
     return crypto.createHash('sha256').update(fingerprintBase).digest('hex');
 }
 
-function buildTimelineMessage({ inviteeName, eventName, timelineEventType, sameDomainEmail = null }) {
+function buildTimelineMessage({ inviteeName, eventName, timelineEventType, sameDomainEmail = null, relation = 'same organization' }) {
     if (sameDomainEmail) {
         const who = inviteeName ? `${inviteeName} (${sameDomainEmail})` : sameDomainEmail;
         return timelineEventType === 'meeting_canceled'
-            ? `${who}, same organization, canceled: ${eventName || 'meeting'}`
-            : `${who}, same organization, booked: ${eventName || 'meeting'}`;
+            ? `${who}, ${relation}, canceled: ${eventName || 'meeting'}`
+            : `${who}, ${relation}, booked: ${eventName || 'meeting'}`;
     }
     if (timelineEventType === 'meeting_canceled') {
         return inviteeName
@@ -664,7 +707,9 @@ export async function processCalendlyWebhook({
 
     const { contacts: matchedContacts, matchedBy } = await resolveBookingContacts(email, scope);
     const contact = matchedContacts[0] || null;
-    const sameDomain = matchedBy === 'domain';
+    // Booked by someone other than the lead: a colleague at their domain, or the
+    // person they referred us to. One booking can then sit on several leads.
+    const sameDomain = matchedBy === 'domain' || matchedBy === 'forward';
     let timelineAdded = false;
     let campaign = null;
 
@@ -689,7 +734,8 @@ export async function processCalendlyWebhook({
             inviteeName,
             eventName,
             timelineEventType,
-            sameDomainEmail: sameDomain ? email : null
+            sameDomainEmail: sameDomain ? email : null,
+            relation: matchedBy === 'forward' ? 'whom they referred us to' : 'same organization'
         });
         const storedPayload = {
             calendly_event: eventType,
