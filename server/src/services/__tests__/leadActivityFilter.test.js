@@ -210,6 +210,7 @@ describe('buildLeadActivityFilterSql', () => {
             bindParam
         );
         assert.match(sql, /^NOT EXISTS \(/);
+        assert.match(sql, /LIMIT 1/);
         assert.match(sql, /cie\.contact_id IS NOT NULL/);
         assert.match(sql, /LIKE '%bounce%'/);
         assert.match(sql, /'Not Interested'/);
@@ -292,6 +293,7 @@ describe('buildLeadActivityFilterSql', () => {
         assert.match(sql, /^NOT EXISTS \(/);
         assert.match(sql, /ad_observations ao/);
         assert.match(sql, /ao\.domain_normalized = co\.domain_normalized/);
+        assert.match(sql, /LIMIT 1/);
     });
 
     it('probes a zero-times campaign add from the contact, then the campaign', () => {
