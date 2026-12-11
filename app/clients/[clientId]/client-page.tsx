@@ -598,29 +598,6 @@ const POSITIVE_ACTIVITY_LABELS = new Set(["interested", "meeting booked", "meeti
 const NEGATIVE_ACTIVITY_LABELS = new Set(["not interested", "wrong person", "lost", "bad fit", "risky", "bounced"]);
 const NEUTRAL_ACTIVITY_LABELS = new Set(["out of office", "neutral", "no show", "unsubscribed"]);
 
-const INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES = new Set([
-    "lead_interested",
-    "interested",
-    "reply_received",
-    "interested_reply_sent",
-    "email_sent",
-    "email_opened",
-    "email_link_clicked",
-    "state_sync",
-]);
-
-function isPendingReviewDraftCurrentlyInterested(draft: {
-    interest_status?: number | null;
-    last_event_type?: string | null;
-}) {
-    if (typeof draft.interest_status === "number" && draft.interest_status !== 1) {
-        return false;
-    }
-    const lastEventType = String(draft.last_event_type || "").trim().toLowerCase();
-    if (!lastEventType) return true;
-    return INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES.has(lastEventType);
-}
-
 const EMAIL_PROVIDER_LABELS: Record<string, string> = {
     trykitt: 'TryKitt',
     enrow: 'Enrow',
@@ -5577,14 +5554,9 @@ export default function ClientPage() {
             const data = await response.json();
             if (!response.ok) throw new Error(data?.error || `Failed to fetch drafts (${response.status})`);
 
-            const draftRows: PendingReviewDraft[] = (data.drafts || []).filter(
-                (draft: PendingReviewDraft) => isPendingReviewDraftCurrentlyInterested(draft)
-            );
-            setFailedDrafts(
-                ((data.failedDrafts || []) as PendingReviewDraft[]).filter(
-                    (draft) => isPendingReviewDraftCurrentlyInterested(draft)
-                )
-            );
+            // The API already returns only eligible drafts; keep eligibility rules server-side.
+            const draftRows: PendingReviewDraft[] = data.drafts || [];
+            setFailedDrafts((data.failedDrafts || []) as PendingReviewDraft[]);
             const draftIds = draftRows.map((draft) => draft.id);
             const previousDraftIds = previousPendingDraftIdsRef.current;
 
