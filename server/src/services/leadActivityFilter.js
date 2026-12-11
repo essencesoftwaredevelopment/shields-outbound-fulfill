@@ -605,12 +605,15 @@ function founderHasValidNameSql() {
 }
 
 function shoppingAuditOccurredSql(timeframe, bindParam) {
+    // LIMIT 1 keeps a "zero times" NOT EXISTS as one probe. Without it the
+    // planner hashes every observation row before the page can stop.
     return `EXISTS (
             SELECT 1
             FROM ad_observations ao
             WHERE ao.job_id = c.job_id
               AND ao.domain_normalized = co.domain_normalized
               ${buildTimeframeSql(timeframe, bindParam, 'ao.observed_at')}
+            LIMIT 1
         )`;
 }
 

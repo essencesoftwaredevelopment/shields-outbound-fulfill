@@ -26,6 +26,13 @@ import {
 } from '../services/leadActivityFilter.js';
 import { annotateLeadFilterField } from '../services/leadFilterFieldGroups.js';
 import { isLeadListTableView, mapLeadListRow, leadListNeedsWarmFollowUpConfig } from '../services/leadListView.js';
+import {
+    NARROW_COMPANY_COLUMNS,
+    WIDE_COMPANY_COLUMNS,
+    hoistSalesCompanyFilter,
+    scopedCampaignCountSql,
+    textHitsCteSql
+} from '../services/leadListSql.js';
 import * as queries from '../services/db/queries.js';
 import { pool } from '../lib/db.js';
 import { INTERACTIVE_STATEMENT_TIMEOUT_MS, queryWithStatementTimeout } from '../config/db.js';
@@ -152,26 +159,36 @@ function classifyLeadSearch(value) {
 
 // Free-text search over ~1M contacts per client: the planner prices
 // LIKE '%x%' at a few hundred rows and walks idx_contacts_agency_client_created_at,
-// filtering every row — 6.3 s on ESSENCE Retention for a rare term like a
-// half-typed email. Probe the trigram GIN indexes first (6–42 ms). When the
-// term is rare enough to come back in full, the list filters on those ids;
-// common terms overflow the cap and keep the LIKE scan, which fills a page
-// from the top of the created_at index almost immediately.
+// filtering every row. Probe the trigram GIN indexes first, scoped to this
+// client. When the term is rare enough to come back in full, the list filters
+// on those ids. When it overflows, a fenced client-scoped subquery keeps the
+// trigram indexes instead of walking created_at.
 const TEXT_SEARCH_ID_PROBE_LIMIT = 2000;
 const TRIGRAM_MIN_TERM_LENGTH = 3;
 
-export async function probeTextSearchContactIds(term, { db = pool, limit = TEXT_SEARCH_ID_PROBE_LIMIT } = {}) {
-    if (String(term || '').length < TRIGRAM_MIN_TERM_LENGTH) return null;
+export async function probeTextSearchContactIds(term, { db = pool, limit = TEXT_SEARCH_ID_PROBE_LIMIT, clientId = null } = {}) {
+    if (String(term || '').length < TRIGRAM_MIN_TERM_LENGTH || clientId == null) return { status: 'skip' };
     const result = await db.query(
         `SELECT
-            ARRAY(SELECT id FROM contacts WHERE lower(email) LIKE $1 AND email IS NOT NULL LIMIT $2) AS email_ids,
-            ARRAY(SELECT id FROM contacts WHERE lower(full_name) LIKE $1 AND full_name IS NOT NULL LIMIT $2) AS name_ids`,
-        [`%${term}%`, limit + 1]
+            ARRAY(
+                SELECT id FROM contacts
+                WHERE client_id = $3 AND lower(email) LIKE $1 AND email IS NOT NULL
+                LIMIT $2
+            ) AS email_ids,
+            ARRAY(
+                SELECT id FROM contacts
+                WHERE client_id = $3 AND lower(full_name) LIKE $1 AND full_name IS NOT NULL
+                LIMIT $2
+            ) AS name_ids`,
+        [`%${term}%`, limit + 1, clientId]
     );
     const emailIds = result.rows[0]?.email_ids || [];
     const nameIds = result.rows[0]?.name_ids || [];
-    if (emailIds.length > limit || nameIds.length > limit) return null;
-    return [...new Set([...emailIds, ...nameIds].map(String))];
+    if (emailIds.length > limit || nameIds.length > limit) return { status: 'overflow' };
+    return {
+        status: 'ids',
+        ids: [...new Set([...emailIds, ...nameIds].map(String))]
+    };
 }
 
 function normalizeOptionalNumber(value) {
@@ -558,10 +575,6 @@ const STORE_COUNTRY_OPTIONS = [
 ].map(([value, name]) => ({ value, label: `${name} (${value})` }));
 
 /**
- * Columns every scoped_companies CTE exposes to filter clauses (alias `co`).
- * The CTE is inlined by the planner, so unused columns cost nothing.
- */
-/**
  * True when co.domain_normalized has a label in front of its registrable
  * domain ("store.brand.com", "de.brand.co.uk"). "www." is already stripped by
  * normalizeDomain. The base is two labels, or three for country second-level
@@ -576,18 +589,6 @@ const DOMAIN_HAS_SUBDOMAIN_SQL = `(
           OR co.domain_normalized ~ '\\.(uk|us|eu|gb|za|co|ru|cn|jp|de|br|sa|se|hu|no|kr|qc)\\.(com|net)$'
         THEN 3 ELSE 2 END
 )`;
-
-const SCOPED_COMPANY_COLUMNS = `
-                    id,
-                    agency_id,
-                    domain_normalized,
-                    est_monthly_sales_usd,
-                    country_code,
-                    store_platform,
-                    store_state,
-                    store_apps,
-                    store_technologies,
-                    storeleads_synced_at`;
 
 const LEAD_FILTER_FIELDS = [
     // ── Contact fields ──────────────────────────────────────────────────────
@@ -1241,11 +1242,17 @@ function parseLeadFiltersInput(rawFilters) {
 function buildLeadListBaseWithClause(
     requiresFilterCampaignStats,
     requiresFilterInsights,
-    { requiresStatusLabels = true, includeScopedCompanies = true } = {}
+    {
+        requiresStatusLabels = true,
+        includeScopedCompanies = true,
+        companyColumns = NARROW_COMPANY_COLUMNS,
+        companyPrefilterSql = null,
+        textHitsCte = null
+    } = {}
 ) {
     return `
             WITH ${includeScopedCompanies ? `scoped_companies AS (
-                SELECT${SCOPED_COMPANY_COLUMNS}
+                SELECT${companyColumns}
                 FROM companies
                 WHERE agency_id = $1
                 AND client_id = $2
@@ -1259,6 +1266,16 @@ function buildLeadListBaseWithClause(
                 WHERE agency_id = $1
                 AND client_id = $2
             )
+            ${companyPrefilterSql ? `,
+            matching_companies AS MATERIALIZED (
+                SELECT co.id
+                FROM companies co
+                WHERE co.agency_id = $1
+                AND co.client_id = $2
+                AND (${companyPrefilterSql})
+            )` : ''}
+            ${textHitsCte ? `,
+            ${textHitsCte}` : ''}
             ${requiresFilterCampaignStats ? `,
             filter_campaign_stats AS MATERIALIZED (
                 SELECT
@@ -1462,6 +1479,7 @@ export async function buildLeadListFilterContext(agencyId, clientId, queryInput 
         : '';
     let searchKind = searchClassification.kind;
     const searchValue = searchClassification.value;
+    let textHitsCte = null;
     if (explicitSearchField === 'email' && searchValue) searchKind = 'email';
     else if (explicitSearchField === 'domain' && searchValue) searchKind = 'domain';
     else if (explicitSearchField === 'text' && searchValue) searchKind = 'text';
@@ -1532,18 +1550,27 @@ export async function buildLeadListFilterContext(agencyId, clientId, queryInput 
             params.push(searchTerm);
             paramIndex++;
         } else {
-            const matchedIds = await probeTextSearchContactIds(searchTerm);
-            if (matchedIds) {
+            const probed = await probeTextSearchContactIds(searchTerm, { clientId });
+            if (probed.status === 'ids') {
                 whereClause += ` AND c.id = ANY($${paramIndex}::bigint[])`;
-                params.push(matchedIds);
+                params.push(probed.ids);
+                paramIndex++;
+            } else if (probed.status === 'overflow') {
+                // The term matches too many rows to ship as an id list. Keep the
+                // trigram indexes on a fenced, client-scoped subquery instead of
+                // walking created_at and applying LIKE to every lead.
+                textHitsCte = textHitsCteSql(`$${paramIndex}`);
+                params.push(`%${searchTerm}%`);
+                paramIndex++;
+                whereClause += ` AND c.id IN (SELECT id FROM text_hits)`;
             } else {
                 whereClause += ` AND (
                     LOWER(c.full_name) LIKE $${paramIndex}
                     OR LOWER(c.email) LIKE $${paramIndex}
                 )`;
                 params.push(`%${searchTerm}%`);
+                paramIndex++;
             }
-            paramIndex++;
         }
         paramsState.paramIndex = paramIndex;
     }
@@ -1673,29 +1700,48 @@ export async function buildLeadListFilterContext(agencyId, clientId, queryInput 
         paramsState.paramIndex = paramIndex;
     }
 
-    const dynamicClauses = buildDynamicLeadFilterClauses(dynamicFilters, paramsState, {
-        warmFollowUpInterestValue
+    const { clauses: dynamicClauses, joinAfter } = buildDynamicLeadFilterClauses(dynamicFilters, paramsState, {
+        warmFollowUpInterestValue,
+        campaignStatsFromCte: requiresFilterCampaignStats
     });
-    const dynamicWhere = joinDynamicClauses(dynamicClauses, dynamicFilters);
+    const salesHoist = hoistSalesCompanyFilter(dynamicClauses, joinAfter);
+    const contactDynamicClauses = salesHoist ? salesHoist.contactClauses : dynamicClauses;
+    const companyPrefilterSql = salesHoist ? salesHoist.companySql : null;
+    const dynamicWhere = salesHoist
+        ? joinAndClauses(contactDynamicClauses)
+        : joinDynamicClauses(dynamicClauses, dynamicFilters);
     if (dynamicWhere) {
         whereClause += ` AND ${dynamicWhere}`;
+    }
+    if (companyPrefilterSql) {
+        whereClause += ` AND c.company_id IN (SELECT id FROM matching_companies)`;
     }
     paramIndex = paramsState.paramIndex;
 
     const filterParams = [...params];
     const requiresStatusLabels = leadFiltersRequireStatusLabels(dynamicFilters);
+    const companyColumns = dynamicFilters.some(
+        (filter) => normalizeOptionalText(filter?.field)?.toLowerCase() === 'store_technology'
+    ) ? WIDE_COMPANY_COLUMNS : NARROW_COMPANY_COLUMNS;
+    const withOptions = {
+        requiresStatusLabels,
+        companyColumns,
+        companyPrefilterSql,
+        textHitsCte
+    };
     const baseWithClause = buildLeadListBaseWithClause(
         requiresFilterCampaignStats,
         requiresFilterInsights,
-        { requiresStatusLabels }
+        withOptions
     );
     // The page query joins companies by primary key after LIMIT. It must not
-    // carry scoped_companies: that CTE selects store_apps and store_technologies,
-    // and an inlined copy is read for every candidate the activity filters reject.
+    // carry scoped_companies: store_apps and store_technologies live on that
+    // row, and an inlined copy is read for every candidate an activity filter
+    // rejects. Sales predicates use matching_companies instead.
     const pageWithClause = buildLeadListBaseWithClause(
         requiresFilterCampaignStats,
         requiresFilterInsights,
-        { requiresStatusLabels, includeScopedCompanies: false }
+        { ...withOptions, includeScopedCompanies: false }
     );
     const filterJoins = `
             ${requiresFilterCampaignStats ? 'LEFT JOIN filter_campaign_stats cs ON cs.contact_id = c.id' : ''}
@@ -1711,13 +1757,13 @@ export async function buildLeadListFilterContext(agencyId, clientId, queryInput 
         requiresFilterCampaignStats,
         requiresFilterInsights,
         hasAnyLeadFilters,
-        hasDynamicFilters: dynamicFilters.length > 0
+        hasDynamicFilters: dynamicFilters.length > 0,
+        driveFromMatchingCompanies: Boolean(companyPrefilterSql)
     };
 }
 
 const CAMPAIGN_STATS_FILTER_FIELDS = new Set([
-    'added_to_campaign_at', 'instantly_status', 'campaign_count_all_time',
-    'campaign_count_active', 'last_reply_at', 'has_replied'
+    'added_to_campaign_at', 'instantly_status', 'last_reply_at', 'has_replied'
 ]);
 
 const INSIGHTS_FILTER_FIELDS = new Set([
@@ -1864,6 +1910,12 @@ function sqlLeadIdsMatchingJob(contactPredicate, jobPredicate) {
  * Result: AND (groupA_clause1 AND groupA_clause2) OR (groupB_clause1) ...
  * wrapped appropriately so the whole expression is safe to AND into a parent WHERE.
  */
+function joinAndClauses(sqlClauses) {
+    if (sqlClauses.length === 0) return null;
+    if (sqlClauses.length === 1) return sqlClauses[0];
+    return sqlClauses.map((clause) => `(${clause})`).join(' AND ');
+}
+
 function joinDynamicClauses(sqlClauses, rawFilters) {
     if (sqlClauses.length === 0) return null;
     // rawFilters[i].joinOp is the connector AFTER clause i
@@ -1888,8 +1940,13 @@ function joinDynamicClauses(sqlClauses, rawFilters) {
     return `(${groupSql.join(' OR ')})`;
 }
 
-function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpInterestValue = null } = {}) {
+function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpInterestValue = null, campaignStatsFromCte = true } = {}) {
     const clauses = [];
+    const joinAfter = [];
+    let joinForClausesJustPushed = 'AND';
+    const flushJoins = () => {
+        while (joinAfter.length < clauses.length) joinAfter.push(joinForClausesJustPushed);
+    };
     const bindParam = (value) => {
         paramsState.params.push(value);
         const ref = `$${paramsState.paramIndex}`;
@@ -1917,6 +1974,8 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
     };
 
     for (const rawFilter of rawFilters) {
+        flushJoins();
+        joinForClausesJustPushed = String(rawFilter?.joinOp || 'AND').toUpperCase() === 'OR' ? 'OR' : 'AND';
         if (!rawFilter || typeof rawFilter !== 'object' || Array.isArray(rawFilter)) continue;
 
         const fieldKey = normalizeOptionalText(rawFilter.field)?.toLowerCase() || '';
@@ -2462,7 +2521,9 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
         // ── campaign_count_all_time ────────────────────────────────────────
         if (fieldKey === 'campaign_count_all_time') {
             const ref = bindParam(Number(normalizedValue));
-            const target = 'COALESCE(cs.campaign_count_all_time, 0)';
+            const target = campaignStatsFromCte
+                ? 'COALESCE(cs.campaign_count_all_time, 0)'
+                : scopedCampaignCountSql(false);
             if (operatorKey === 'eq') clauses.push(`${target} = ${ref}`);
             else if (operatorKey === 'neq') clauses.push(`${target} <> ${ref}`);
             else if (operatorKey === 'gt') clauses.push(`${target} > ${ref}`);
@@ -2475,7 +2536,9 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
         // ── campaign_count_active ──────────────────────────────────────────
         if (fieldKey === 'campaign_count_active') {
             const ref = bindParam(Number(normalizedValue));
-            const target = 'COALESCE(cs.campaign_count_active, 0)';
+            const target = campaignStatsFromCte
+                ? 'COALESCE(cs.campaign_count_active, 0)'
+                : scopedCampaignCountSql(true);
             if (operatorKey === 'eq') clauses.push(`${target} = ${ref}`);
             else if (operatorKey === 'neq') clauses.push(`${target} <> ${ref}`);
             else if (operatorKey === 'gt') clauses.push(`${target} > ${ref}`);
@@ -2663,7 +2726,8 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
         }
     }
 
-    return clauses;
+    flushJoins();
+    return { clauses, joinAfter };
 }
 
 /**
@@ -2743,7 +2807,8 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
             requiresFilterCampaignStats,
             requiresFilterInsights,
             hasAnyLeadFilters,
-            hasDynamicFilters
+            hasDynamicFilters,
+            driveFromMatchingCompanies
         } = filterContext;
 
         let paramIndex = filterParams.length + 1;
@@ -2754,10 +2819,16 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
         // unfiltered count, and on a 1.24M-lead client it drops a second
         // full-client pass (hash join over every company) from each Run Query.
         const countNeedsCompanies = /\bco\./.test(whereClause);
+        const countFromSql = driveFromMatchingCompanies
+            ? `matching_companies mc
+            JOIN contacts c ON c.company_id = mc.id
+                AND c.agency_id = $1
+                AND c.client_id = $2`
+            : 'contacts c';
         const countQuery = `
             ${baseWithClause}
             SELECT COUNT(*) as count
-            FROM contacts c
+            FROM ${countFromSql}
             ${countNeedsCompanies ? 'JOIN scoped_companies co ON c.company_id = co.id' : ''}
             ${requiresFilterCampaignStats ? 'LEFT JOIN filter_campaign_stats cs ON cs.contact_id = c.id' : ''}
             ${requiresFilterInsights ? 'LEFT JOIN filter_insights fi ON fi.contact_id = c.id' : ''}
@@ -2846,7 +2917,7 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
          * filter; otherwise the tenant check is a correlated PK probe so the
          * companies table cannot become the driving scan.
          */
-        const companyScopeSql = countNeedsCompanies
+        const companyScopeSql = countNeedsCompanies || driveFromMatchingCompanies
             ? ''
             : `AND EXISTS (
                     SELECT 1
@@ -2858,9 +2929,14 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
                 )`;
         const pagedWithClause = `
             ${pageWithClause},
-            paged_ids AS (
+            paged_ids AS MATERIALIZED (
                 SELECT c.id
-                FROM contacts c
+                FROM ${driveFromMatchingCompanies
+                    ? `matching_companies mc
+                JOIN contacts c ON c.company_id = mc.id
+                    AND c.agency_id = $1
+                    AND c.client_id = $2`
+                    : 'contacts c'}
                 ${countNeedsCompanies ? `JOIN companies co
                   ON co.id = c.company_id
                  AND co.agency_id = $1
@@ -4797,19 +4873,20 @@ router.post('/leads/insights/klaviyo/query', verifyFirebaseToken, async (req, re
             paramsState.paramIndex = paramIndex;
         }
 
-        const dynamicClauses = buildDynamicLeadFilterClauses(dynamicFilters, paramsState, {
-            warmFollowUpInterestValue
+        const requiresKlaviyoCampaignStats = leadFiltersRequireCampaignStats(dynamicFilters);
+        const { clauses: dynamicClauses } = buildDynamicLeadFilterClauses(dynamicFilters, paramsState, {
+            warmFollowUpInterestValue,
+            campaignStatsFromCte: requiresKlaviyoCampaignStats
         });
         const dynamicWhere = joinDynamicClauses(dynamicClauses, dynamicFilters);
         if (dynamicWhere) {
             whereClause += ` AND ${dynamicWhere}`;
         }
 
-        const requiresKlaviyoCampaignStats = leadFiltersRequireCampaignStats(dynamicFilters);
         const requiresKlaviyoInsights = leadFiltersRequireInsights(dynamicFilters);
         const domainResult = await pool.query(
             `WITH scoped_companies AS (
-                SELECT${SCOPED_COMPANY_COLUMNS}
+                SELECT${dynamicFilters.some((filter) => normalizeOptionalText(filter?.field)?.toLowerCase() === 'store_technology') ? WIDE_COMPANY_COLUMNS : NARROW_COMPANY_COLUMNS}
                 FROM companies
                 WHERE agency_id = $1
                 AND client_id = $2
@@ -4822,7 +4899,8 @@ router.post('/leads/insights/klaviyo/query', verifyFirebaseToken, async (req, re
                 FROM instantly_campaigns
                 WHERE agency_id = $1
                 AND client_id = $2
-            ),
+            )
+            ${requiresKlaviyoCampaignStats ? `,
             campaign_stats AS MATERIALIZED (
                 SELECT
                     cic.contact_id,
@@ -4855,7 +4933,7 @@ router.post('/leads/insights/klaviyo/query', verifyFirebaseToken, async (req, re
                 FROM contact_instantly_campaigns cic
                 JOIN scoped_campaigns sc_scope ON sc_scope.id = cic.campaign_id
                 GROUP BY cic.contact_id
-            )
+            )` : ''}
             ${requiresKlaviyoInsights ? `,
             filter_insights AS (
                 SELECT
@@ -4872,7 +4950,7 @@ router.post('/leads/insights/klaviyo/query', verifyFirebaseToken, async (req, re
             SELECT DISTINCT co.domain_normalized AS domain
             FROM contacts c
             JOIN scoped_companies co ON c.company_id = co.id
-            LEFT JOIN campaign_stats cs ON cs.contact_id = c.id
+            ${requiresKlaviyoCampaignStats ? 'LEFT JOIN campaign_stats cs ON cs.contact_id = c.id' : ''}
             ${requiresKlaviyoInsights ? 'LEFT JOIN filter_insights fi ON fi.contact_id = c.id' : ''}
             WHERE ${whereClause}`,
             paramsState.params
