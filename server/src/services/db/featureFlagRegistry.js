@@ -71,6 +71,16 @@ export const FEATURE_FLAGS = [
         ]
     },
     {
+        key: 'calendlyDomainMatch',
+        group: 'product',
+        type: 'object',
+        label: 'Calendly same-domain bookings',
+        description: 'For these client IDs (comma-separated), a Calendly booking whose email matches no lead counts as "Meeting Booked" for every lead at the booker\'s company domain, which stops their follow-ups. Personal email domains (gmail.com etc.) never match. Only for bookings on the per-client Calendly webhook URL. Leave blank to turn it off.',
+        fields: [
+            { key: 'ids', type: 'string', label: 'Client IDs', placeholder: 'off' }
+        ]
+    },
+    {
         key: 'callAnalysisInternalDomains',
         group: 'product',
         type: 'object',

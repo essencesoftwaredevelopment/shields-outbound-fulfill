@@ -5,12 +5,16 @@ import { getOrCreateClient } from '../services/db/queries.js';
 import { notifyEssenceAiDemoBooked } from './discoveryCallResend.js';
 import { applyCalendlyNoShow } from './db/funnelInputs.js';
 import { resolveCaseStudyIndustry } from './discoveryCallCaseStudy.js';
+import { getAgencySettings, calendlyDomainMatchEnabled } from './db/agencySettings.js';
+import { companyEmailDomain } from '../utils/domain.js';
 import {
     ESSENCE_RETENTION_AGENCY_ID,
     ESSENCE_RETENTION_CLIENT_SLUG
 } from './resendScope.js';
 
 const CALENDLY_API_BASE = 'https://api.calendly.com';
+// Safety cap: a booking never marks more leads than this as booked by domain.
+const DOMAIN_MATCH_MAX_CONTACTS = 50;
 
 function normalizeEmail(email) {
     if (!email || typeof email !== 'string') return null;
@@ -188,6 +192,47 @@ async function findContactByEmail(email, { agencyId = null, clientId = null } = 
     return result.rows[0] || null;
 }
 
+/**
+ * Leads of one client whose email is at the booker's company domain, most
+ * recently contacted first. Free-mail domains never match.
+ */
+async function findContactsByEmailDomain(email, { clientId }) {
+    const domain = companyEmailDomain(email);
+    if (!domain || !clientId) return [];
+    const result = await pool.query(
+        `SELECT c.id, c.agency_id, c.client_id, c.full_name, c.email,
+                co.domain_normalized AS domain,
+                ci.uses_klaviyo
+         FROM contacts c
+         LEFT JOIN companies co ON co.id = c.company_id
+         LEFT JOIN contact_insights ci ON ci.contact_id = c.id
+         WHERE c.client_id = $1
+           AND LOWER(SPLIT_PART(c.email, '@', 2)) = $2
+         ORDER BY c.last_contacted_at DESC NULLS LAST, c.updated_at DESC
+         LIMIT $3`,
+        [clientId, domain, DOMAIN_MATCH_MAX_CONTACTS]
+    );
+    return result.rows;
+}
+
+/**
+ * Contacts a booking belongs to: the lead with the booker's email, else (for
+ * clients with features.calendlyDomainMatch) every lead at the booker's
+ * company domain. Same-domain matching needs a known client, so only the
+ * per-client webhook URL uses it.
+ */
+async function resolveBookingContacts(email, scope = {}) {
+    const contact = await findContactByEmail(email, scope);
+    if (contact) return { contacts: [contact], matchedBy: 'email' };
+    if (!email || !scope.agencyId || !scope.clientId || !companyEmailDomain(email)) {
+        return { contacts: [], matchedBy: null };
+    }
+    const settings = await getAgencySettings(scope.agencyId);
+    if (!calendlyDomainMatchEnabled(settings, scope.clientId)) return { contacts: [], matchedBy: null };
+    const contacts = await findContactsByEmailDomain(email, scope);
+    return { contacts, matchedBy: contacts.length ? 'domain' : null };
+}
+
 async function findEssenceRetentionContactByEmail(email) {
     if (!email) return null;
     const result = await pool.query(
@@ -223,13 +268,25 @@ async function findResearchIndustryForContact(contactId) {
     return resolveCaseStudyIndustry(result.rows[0]?.industry);
 }
 
-function buildTimelineFingerprint({ inviteeUri, email, startTime, timelineEventType }) {
+/**
+ * Same-domain matches put one booking on several leads, so their fingerprint
+ * also carries the lead (`contactId`); exact-email matches keep the original
+ * fingerprint so they still dedupe with recordLinkedBookingTimeline.
+ */
+function buildTimelineFingerprint({ inviteeUri, email, startTime, timelineEventType, contactId = null }) {
     const inviteeUuid = extractUuidFromUri(inviteeUri);
-    const fingerprintBase = `calendly|${inviteeUuid || email}|${startTime || ''}|${timelineEventType}`;
+    let fingerprintBase = `calendly|${inviteeUuid || email}|${startTime || ''}|${timelineEventType}`;
+    if (contactId != null) fingerprintBase += `|contact:${contactId}`;
     return crypto.createHash('sha256').update(fingerprintBase).digest('hex');
 }
 
-function buildTimelineMessage({ inviteeName, eventName, timelineEventType }) {
+function buildTimelineMessage({ inviteeName, eventName, timelineEventType, sameDomainEmail = null }) {
+    if (sameDomainEmail) {
+        const who = inviteeName ? `${inviteeName} (${sameDomainEmail})` : sameDomainEmail;
+        return timelineEventType === 'meeting_canceled'
+            ? `${who}, same organization, canceled: ${eventName || 'meeting'}`
+            : `${who}, same organization, booked: ${eventName || 'meeting'}`;
+    }
     if (timelineEventType === 'meeting_canceled') {
         return inviteeName
             ? `${inviteeName} canceled: ${eventName || 'meeting'}`
@@ -605,28 +662,39 @@ export async function processCalendlyWebhook({
     const bookingStatus = eventType === 'invitee.canceled' ? 'canceled' : 'active';
     const timelineEventType = eventType === 'invitee.canceled' ? 'meeting_canceled' : 'lead_meeting_booked';
 
-    const contact = await findContactByEmail(email, scope);
+    const { contacts: matchedContacts, matchedBy } = await resolveBookingContacts(email, scope);
+    const contact = matchedContacts[0] || null;
+    const sameDomain = matchedBy === 'domain';
     let timelineAdded = false;
     let campaign = null;
 
-    if (contact) {
-        const eventTimestamp = resolveTimelineEventTimestamp({
-            eventType,
-            invitee,
-            payload,
-            body,
-            enrichedInvitee
-        });
-        campaign = await resolveLatestCampaignForContact(contact.id, { at: eventTimestamp });
+    const eventTimestamp = resolveTimelineEventTimestamp({
+        eventType,
+        invitee,
+        payload,
+        body,
+        enrichedInvitee
+    });
+    for (const matched of matchedContacts) {
+        const matchedCampaign = await resolveLatestCampaignForContact(matched.id, { at: eventTimestamp });
+        if (matched === contact) campaign = matchedCampaign;
         const fingerprint = buildTimelineFingerprint({
             inviteeUri,
             email,
             startTime,
-            timelineEventType
+            timelineEventType,
+            contactId: sameDomain ? matched.id : null
         });
-        const messageText = buildTimelineMessage({ inviteeName, eventName, timelineEventType });
+        const messageText = buildTimelineMessage({
+            inviteeName,
+            eventName,
+            timelineEventType,
+            sameDomainEmail: sameDomain ? email : null
+        });
         const storedPayload = {
             calendly_event: eventType,
+            matched_by: matchedBy,
+            booked_by_email: email,
             invitee_uri: inviteeUri,
             scheduled_event_uri: scheduledEventUri,
             meeting_name: eventName,
@@ -637,17 +705,17 @@ export async function processCalendlyWebhook({
             cancel_url: payload.cancel_url || null,
             reschedule_url: payload.reschedule_url || null,
             questions_and_answers: questionsAndAnswers,
-            contact_id: contact.id,
-            campaign_id: campaign?.campaign_id || null,
+            contact_id: matched.id,
+            campaign_id: matchedCampaign?.campaign_id || null,
             raw: body
         };
 
         await insertTimelineEvent({
-            agencyId: contact.agency_id,
-            clientId: contact.client_id,
-            contactId: contact.id,
-            campaignId: campaign?.campaign_id || null,
-            instantlyCampaignId: campaign?.instantly_campaign_id || null,
+            agencyId: matched.agency_id,
+            clientId: matched.client_id,
+            contactId: matched.id,
+            campaignId: matchedCampaign?.campaign_id || null,
+            instantlyCampaignId: matchedCampaign?.instantly_campaign_id || null,
             timelineEventType,
             email,
             messageText,
@@ -713,6 +781,8 @@ export async function processCalendlyWebhook({
         ...logBase,
         success: true,
         contact_id: contact?.id || null,
+        matched_by: matchedBy,
+        matched_contact_ids: matchedContacts.map((c) => c.id),
         campaign_id: campaign?.campaign_id || null,
         timeline_added: timelineAdded,
         booking_status: bookingStatus,
@@ -789,6 +859,9 @@ export async function processCalendlyWebhookForClient({ body, agencyId, clientId
 }
 
 export {
+    buildTimelineFingerprint,
+    buildTimelineMessage,
+    resolveBookingContacts,
     normalizeEmail,
     parseScheduledEventStartTime,
     parseWebhookPayload,

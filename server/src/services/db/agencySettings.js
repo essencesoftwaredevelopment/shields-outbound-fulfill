@@ -242,6 +242,21 @@ export function closeLeadsEnabled(settings, clientId = null) {
     return hasKey && features.closeLeads === true && clientIdAllowed(features.closeClients?.ids, clientId);
 }
 
+/**
+ * Calendly same-domain matching (features.calendlyDomainMatch.ids): when a
+ * booking's email matches no lead, every lead of the client at the booker's
+ * company domain gets "Meeting Booked" and stops follow-ups. Explicit client
+ * allowlist; blank = off for every client.
+ *
+ * @param {object | null} settings
+ * @param {number | string | null} clientId
+ */
+export function calendlyDomainMatchEnabled(settings, clientId) {
+    const ids = agencyFeaturesFromSettings(settings).calendlyDomainMatch?.ids;
+    if (!String(ids ?? '').trim()) return false;
+    return clientIdAllowed(ids, clientId);
+}
+
 function enrowClientAllowed(features, clientId) {
     return clientIdAllowed(features.enrowClients?.ids, clientId);
 }

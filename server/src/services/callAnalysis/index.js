@@ -10,6 +10,7 @@ import { OpenAI } from 'openai';
 import { pool } from '../../config/db.js';
 import { getAgencySettings, apiKeysFromSettings, agencyFeaturesFromSettings } from '../db/agencySettings.js';
 import { SALES_CALL_SELECT } from '../db/funnelInputs.js';
+import { FREE_EMAIL_DOMAINS } from '../../utils/domain.js';
 import { resolveWorkflowStartBaseUrl } from '../interestedResearch/trigger.js';
 import {
     createFathomWebhook,
@@ -26,11 +27,6 @@ import {
     normalizeAnalysis,
     planSalesCallUpdate
 } from './extract.js';
-
-const FREE_EMAIL_DOMAINS = new Set([
-    'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'live.nl', 'msn.com', 'yahoo.com',
-    'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'hey.com'
-]);
 
 const POSITIVE_EVENT_TYPES = ['lead_interested', 'lead_meeting_booked', 'interested_reply_sent'];
 
