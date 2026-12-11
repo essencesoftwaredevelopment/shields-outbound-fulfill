@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    isCampaignCurrentlyInterested,
+    cancelNonInterestedAutoResponderDrafts,
+    cancelStalePendingReviewDraftsForClient,
     isEligiblePostAutoresponderReplyCategory,
     leadReplyMessageAsksOrEngages,
     resolveInstantlyReplySubject,
@@ -20,6 +23,28 @@ import {
     stripForeignAuditLinks,
     ESSENCE_STORE_PREVIEW_TOOL_NAME
 } from '../interestedAutoResponder.js';
+
+test('reply agent review event preserves interested drafts but not non-interested leads', () => {
+    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: 'reply_agent_needs_action' }), true);
+    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: ' REPLY_AGENT_NEEDS_ACTION ' }), true);
+    assert.equal(isCampaignCurrentlyInterested({ interest_status: -1, last_event_type: 'reply_agent_needs_action' }), false);
+    assert.equal(isCampaignCurrentlyInterested({ interest_status: 0, last_event_type: 'reply_agent_needs_action' }), false);
+    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: 'lead_not_interested' }), false);
+    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: 'lead_meeting_booked' }), false);
+});
+
+test('automatic draft cancellation queries preserve reply-agent review events', async () => {
+    const calls = [];
+    const db = { query: async (sql, params) => { calls.push({ sql, params }); return { rows: [] }; } };
+    await cancelNonInterestedAutoResponderDrafts(db, 123, 456);
+    await cancelStalePendingReviewDraftsForClient(db, 789);
+    assert.equal(calls.length, 2);
+    for (const { sql, params } of calls) {
+        assert.match(sql, /COALESCE\(cic\.interest_status, -999\) <> 1/);
+        assert.ok(params.at(-1).includes('reply_agent_needs_action'));
+        assert.ok(!params.at(-1).includes('lead_not_interested'));
+    }
+});
 
 test('isEligiblePostAutoresponderReplyCategory accepts positive and neutral while interested', () => {
     assert.equal(isEligiblePostAutoresponderReplyCategory('positive', 1), true);

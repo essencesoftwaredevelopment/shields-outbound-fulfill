@@ -93,6 +93,8 @@ export const INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES = [
     'lead_interested',
     'interested',
     'reply_received',
+    // Instantly requests human review without changing the lead's interest status.
+    'reply_agent_needs_action',
     'interested_reply_sent',
     'email_sent',
     'email_opened',
