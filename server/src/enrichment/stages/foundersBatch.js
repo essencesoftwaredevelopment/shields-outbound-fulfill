@@ -22,6 +22,7 @@ import {
 } from '../stageProgress.js';
 import { shouldScheduleChildReconcile } from '../reconcilePolicy.js';
 import { founderVerifyOptionsFromFeatures } from '../../services/db/agencySettings.js';
+import { founderExtractModelFromFeatures } from '../../services/aiModels.js';
 
 function enrichmentMergeMode(ctx) {
     return String(ctx.options.dedupeStrategy || 'skip').toLowerCase() === 'include'
@@ -143,7 +144,8 @@ export async function runFoundersBatch(ctx, batchDomains, batchOpts = {}) {
         },
         totalDomainCount: jobTotal || batchDomains.length,
         rateLimitHooks: createRateLimitHooks(ctx),
-        verification: founderVerifyOptionsFromFeatures(ctx.auditFeatures)
+        verification: founderVerifyOptionsFromFeatures(ctx.auditFeatures),
+        model: founderExtractModelFromFeatures(ctx.auditFeatures)
     });
 
     await finishJobStage(ctx, 'founders', summary);

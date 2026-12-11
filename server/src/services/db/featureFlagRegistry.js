@@ -12,6 +12,14 @@
  *   number   — finite number; absent means `default`
  *   object   — flat object of `fields` (each number|string); absent = defaults
  */
+import {
+    FOUNDER_EXTRACT_MODELS,
+    DEFAULT_FOUNDER_EXTRACT_MODEL,
+    PERSONALIZATION_MODELS,
+    DEFAULT_PERSONALIZATION_MODEL,
+    modelOptions
+} from '../aiModels.js';
+
 export const FEATURE_FLAG_GROUPS = [
     { id: 'product', label: 'Product features' },
     { id: 'pipeline', label: 'Pipeline & rate limits' },
@@ -159,6 +167,24 @@ export const FEATURE_FLAGS = [
         max: 1,
         label: 'Founder Decisions threshold',
         description: 'Minimum Decisions probability (0–1) for a founder name to be kept. Higher = fewer wrong names, but more real founders dropped.'
+    },
+    {
+        key: 'founderExtractModel',
+        group: 'pipeline',
+        type: 'enum',
+        options: modelOptions(FOUNDER_EXTRACT_MODELS),
+        default: DEFAULT_FOUNDER_EXTRACT_MODEL,
+        label: 'Founder finder model',
+        description: 'OpenAI model that reads the Google results and names the store founder. Applies to founder lookups that start after you save. Switch before a model\'s retirement date: a retired model makes every lookup come back Not Found.'
+    },
+    {
+        key: 'personalizationModel',
+        group: 'pipeline',
+        type: 'enum',
+        options: modelOptions(PERSONALIZATION_MODELS),
+        default: DEFAULT_PERSONALIZATION_MODEL,
+        label: 'First-line model',
+        description: 'OpenAI model that writes e-commerce first lines (the product-prompt personalization). Applies to personalization batches that start after you save. Switch before a model\'s retirement date.'
     },
     {
         key: 'enrichmentRunner',

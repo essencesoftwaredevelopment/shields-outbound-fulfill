@@ -8,6 +8,7 @@ import { createConcurrencyLimit } from '../lib/concurrency.js';
 import { shouldRetryHttpOrNetwork } from '../utils/transientNetwork.js';
 import { startJobControlPoll, createStopGate } from '../enrichment/jobControlPoll.js';
 import { DEFAULT_PRICING } from '../utils/pricing.js';
+import { DEFAULT_FOUNDER_EXTRACT_MODEL } from './aiModels.js';
 import {
     FOUNDER_EXTRACT_INSTRUCTIONS,
     FOUNDER_EXTRACT_SCHEMA,
@@ -39,11 +40,10 @@ function clamp(value, min, max) {
 }
 
 // Own env names (not OPENAI_FOUNDER_MODEL, which leadWebhook also reads) so an
-// old host value can't pin the founder finder back to gpt-4o-mini. gpt-5-mini
-// (picked by eval on batches 18/19, Oct 2026) was retired by OpenAI in Dec 2026;
-// on 120 cached Nov-19 searches gpt-5.4-nano/low gave the same founder as
-// gpt-5-mini on 54/60, vs 51/60 for gpt-5.4-mini and gpt-6-luna.
-const FOUNDER_MODEL = process.env.FOUNDER_EXTRACT_MODEL || 'gpt-5.4-nano';
+// old host value can't pin the founder finder back to gpt-4o-mini. An agency's
+// founderExtractModel setting (passed in as `model`) wins over both; see aiModels.js
+// for the choices and why gpt-5.4-nano is the default.
+const FOUNDER_MODEL = process.env.FOUNDER_EXTRACT_MODEL || DEFAULT_FOUNDER_EXTRACT_MODEL;
 const FOUNDER_REASONING_EFFORT = process.env.FOUNDER_REASONING_EFFORT || 'low';
 const DECISIONS_TIMEOUT_MS = 20_000;
 const DECISIONS_MAX_ATTEMPTS = 3;
@@ -286,7 +286,7 @@ async function verifyFounderWithDecisions(candidate, searchResults, companyDomai
  *
  * @returns {Promise<{ name: string, outcome: 'found' | 'not_found' | 'ungrounded' | 'rejected', tokensIn: number, tokensOut: number, decisionTokens: number, decisionError: string | null }>}
  */
-async function aiFindFounder(searchResults, companyDomain, logger, openai, rateLimiter, rateLimitHooks, verification) {
+async function aiFindFounder(searchResults, companyDomain, logger, openai, rateLimiter, rateLimitHooks, verification, model) {
     const results = searchResults.slice(0, AI_TOP_ORGANIC);
 
     await rateLimiter.acquire();
@@ -297,7 +297,7 @@ async function aiFindFounder(searchResults, companyDomain, logger, openai, rateL
         withRetry(
             () =>
                 openai.responses.create({
-                    model: FOUNDER_MODEL,
+                    model,
                     instructions: FOUNDER_EXTRACT_INSTRUCTIONS,
                     input: buildExtractInput(results, companyDomain),
                     reasoning: { effort: FOUNDER_REASONING_EFFORT },
@@ -410,8 +410,11 @@ export async function runFounderFinder({
     totalDomainCount = null,
     rateLimitHooks = null,
     /** { decisions: boolean, minProbability: number } — see founderVerifyOptionsFromFeatures. */
-    verification = null
+    verification = null,
+    /** Agency's founderExtractModel; null uses FOUNDER_EXTRACT_MODEL env or the default. */
+    model = null
 }) {
+    const founderModel = model || FOUNDER_MODEL;
     const OPENAI_API_KEY = apiKeys.openai;
     const SERPER_API_KEY = apiKeys.serper;
 
@@ -424,7 +427,7 @@ export async function runFounderFinder({
 
     const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
     const verify = verification?.decisions ? { ...verification, apiKey: OPENAI_API_KEY } : null;
-    log(`Founders: ${FOUNDER_MODEL} (${FOUNDER_REASONING_EFFORT}) + evidence check${verify ? ` + Decisions ≥ ${verify.minProbability}` : ''}`);
+    log(`Founders: ${founderModel} (${FOUNDER_REASONING_EFFORT}) + evidence check${verify ? ` + Decisions ≥ ${verify.minProbability}` : ''}`);
 
     let serperCache = {};
     if (loadSerperCache) {
@@ -662,7 +665,8 @@ export async function runFounderFinder({
                                 openai,
                                 aiRateLimiter,
                                 rateLimitHooks,
-                                verify
+                                verify,
+                                founderModel
                             );
                             await assertNotStopped(control);
                             name = result?.name || 'Not Found';

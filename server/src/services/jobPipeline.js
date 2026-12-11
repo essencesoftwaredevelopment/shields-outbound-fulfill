@@ -13,6 +13,7 @@ import { runFounderFinder } from './founderFinder.js';
 import { runEmailFinder } from './emailFinder.js';
 import { runEmailVerifier } from './emailVerifier.js';
 import { runPersonalization } from './personalization/index.js';
+import { founderExtractModelFromFeatures, personalizationModelFromFeatures } from './aiModels.js';
 import { runPersonalization as runShoppingAuditPersonalization } from './personalization/strategies/shoppingAudit.js';
 import {
     buildShoppingAuditStages,
@@ -980,7 +981,8 @@ async function processJob(job) {
                     pricing: job.pricing?.stages?.founders || DEFAULT_PRICING.stages.founders,
                     log: (message, meta) => log(job, message, meta),
                     onBatch: async (rows) => handleFounderBatch(job, rows),
-                    verification: founderVerifyOptionsFromFeatures(job.auditFeatures)
+                    verification: founderVerifyOptionsFromFeatures(job.auditFeatures),
+                    model: founderExtractModelFromFeatures(job.auditFeatures)
                 })
             );
         }
@@ -1283,6 +1285,7 @@ async function processJob(job) {
                         personalizeFirstLine: job.personalizeFirstLine,
                         productPromptVersion: job.productPromptVersion || 'old',
                         productPromptProducts: Number.isFinite(job.productPromptProducts) ? job.productPromptProducts : 3,
+                        model: personalizationModelFromFeatures(job.auditFeatures),
                         checkpoint: () => gate.checkpoint(),
                         onBatch: async (rows) => {
                             await upsertLeadRowsBatch({

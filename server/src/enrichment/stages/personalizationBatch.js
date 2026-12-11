@@ -1,6 +1,7 @@
 import { getPersonalizeQueue, getJobById, markPersonalizationAttempted } from '../../services/db/jobs.js';
 import { upsertLeadRowsBatch } from '../../services/leads.js';
 import { runPersonalizationFromRows } from '../../services/personalization/index.js';
+import { personalizationModelFromFeatures } from '../../services/aiModels.js';
 import { runPersonalization as runShoppingAuditPersonalization } from '../../services/personalization/strategies/shoppingAudit.js';
 import { getSignalEmissionByDomain } from '../../services/shoppingAudit/db.js';
 import { assertJobActive } from '../persist.js';
@@ -132,6 +133,7 @@ export async function runPersonalizationBatch(ctx, batchDomains, batchOpts = {})
         nicheLabel: ctx.options.nicheLabel,
         productPromptVersion: ctx.options.productPromptVersion,
         productPromptProducts: ctx.options.productPromptProducts,
+        model: personalizationModelFromFeatures(ctx.auditFeatures),
         checkpoint: () => assertJobActive(ctx.jobId, ctx.agencyId),
         onBatch: async (batchRows) => {
             if (!batchRows?.length) return;

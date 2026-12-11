@@ -13,6 +13,7 @@ import {
     PRODUCT_FETCH_CONCURRENCY,
     PERSONALIZATION_LLM_CONCURRENCY
 } from '../productFetchConfig.js';
+import { DEFAULT_PERSONALIZATION_MODEL, personalizationCostUsd } from '../../aiModels.js';
 
 const dnsResolve4 = promisify(dns.resolve4);
 const dnsResolveCname = promisify(dns.resolveCname);
@@ -25,7 +26,10 @@ const B2B_KEYWORDS = [
     'minimum order', 'bulk order', 'trade account'
 ];
 
-const NEW_PROMPT_MODEL = 'gpt-5-mini';
+// Agencies pick the new-prompt model (personalizationModel setting, aiModels.js).
+// If it errors as unknown/forbidden, a row retries once on FALLBACK_MODEL.
+const NEW_PROMPT_MODEL = DEFAULT_PERSONALIZATION_MODEL;
+const FALLBACK_MODEL = 'gpt-4o-mini';
 
 /** Emits stage progress so jobPipeline persists to SQL + Supabase Realtime. */
 function reportPersonalizationProgress(log, processed, total, stats = {}) {
@@ -578,9 +582,11 @@ async function personalizeWithNewPromptFromShopify({
                 model: requestedModel,
                 messages: [{ role: 'user', content: prompt }]
             };
-            if (requestedModel !== NEW_PROMPT_MODEL) {
+            if (requestedModel === FALLBACK_MODEL) {
                 request.max_tokens = 180;
                 request.temperature = 0.7;
+            } else {
+                request.reasoning_effort = 'low';
             }
 
             const completion = await openai.chat.completions.create(request);
@@ -605,14 +611,14 @@ async function personalizeWithNewPromptFromShopify({
             }
 
             const shouldFallback = allowFallback
-                && requestedModel === NEW_PROMPT_MODEL
+                && requestedModel !== FALLBACK_MODEL
                 && (messageLower.includes('model') || messageLower.includes('permission'));
             if (shouldFallback) {
                 fallbackUsed += 1;
                 log?.(`New prompt model fallback: ${message}`);
                 return createCompletionWithRetry({
                     prompt,
-                    requestedModel: 'gpt-4o-mini',
+                    requestedModel: FALLBACK_MODEL,
                     retryCount,
                     allowFallback: false
                 });
@@ -809,7 +815,7 @@ async function personalizeWithNewPromptFromShopify({
         await flushBatch(true);
     }
 
-    const estimatedCost = (totalInputTokens * 0.00025) / 1000 + (totalOutputTokens * 0.002) / 1000;
+    const estimatedCost = personalizationCostUsd(model, totalInputTokens, totalOutputTokens);
     reportPersonalizationProgress(log, processed, rows.length, {
         phase: 'generating',
         personalized: personalizedSuccess,
@@ -1108,6 +1114,8 @@ export async function runPersonalization({
     removeB2B = true,
     productPromptVersion = 'old',
     productPromptProducts = 3,
+    // Agency's personalizationModel; null uses NEW_PROMPT_MODEL.
+    model = null,
     skipShopifyDetection = false,
     onBatch = null,
     checkpoint = null
@@ -1157,7 +1165,7 @@ export async function runPersonalization({
             log,
             productPromptProducts: newPromptProducts,
             concurrency: personalizationConcurrency,
-            model: NEW_PROMPT_MODEL,
+            model: model || NEW_PROMPT_MODEL,
             removeB2B,
             onBatch,
             checkpoint
