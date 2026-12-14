@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    buildFollowUpStatsQuery,
+    buildReplyBounceStatsQuery,
     buildInstantlyEventBucketCountsQuery,
     buildInstantlyEventPeriodFilterSql,
     buildTypedInstantlyEventPeriodFilterSql,
@@ -91,7 +91,9 @@ test('details in all mode skips the full-window summary and bucket scans', async
     });
 
     assert.equal(queries.length, 3);
-    assert.ok(queries.every((sql) => !/COUNT\(DISTINCT/.test(sql)));
+    // No untyped full-window summary scan; the reply/bounce query is typed.
+    assert.ok(queries.every((sql) => !/AS total_events/.test(sql)));
+    assert.ok(queries.some((sql) => /AS replied_contacts/.test(sql)));
     assert.deepEqual(details.summary, {});
     assert.equal(details.byHour.length, 7);
 });
@@ -157,13 +159,18 @@ test('emails sent bucket query filters by period and event type', () => {
     assert.match(sql, /GROUP BY 1/);
 });
 
-test('follow-up stats query filters by selected window and sent status', () => {
-    const sql = buildFollowUpStatsQuery(`NOW() - INTERVAL '7 days'`);
+test('reply/bounce stats count replied (incl. auto-replies) and bounced contacts in the window', () => {
+    const sql = buildReplyBounceStatsQuery(`NOW() - INTERVAL '7 days'`);
 
-    assert.match(sql, /FROM follow_up_sends fus/);
-    assert.match(sql, /fus\.client_id = \$1/);
-    assert.match(sql, /fus\.status = 'sent'/);
-    assert.match(sql, /fus\.updated_at >= NOW\(\) - INTERVAL '7 days'/);
+    assert.match(sql, /FROM contact_instantly_events cie/);
+    assert.match(sql, /cie\.agency_id = \$1/);
+    assert.match(sql, /cie\.client_id = \$2/);
+    assert.match(sql, /'reply_received', 'auto_reply_received'\)\s*\)::int AS replied_contacts/);
+    assert.match(sql, /'email_bounced'\)\s*\)::int AS bounced_contacts/);
+    assert.match(sql, /COUNT\(DISTINCT cie\.contact_id\)/);
+    assert.match(sql, /cie\.event_timestamp >= NOW\(\) - INTERVAL '7 days'/);
+    // Typed list, not LOWER(...), so the (agency, client, event_type, time) index applies.
+    assert.doesNotMatch(sql, /LOWER\(/);
 });
 
 test('campaign filter clause binds campaign_id to the given placeholder', () => {
@@ -174,16 +181,16 @@ test('campaign filter clause binds campaign_id to the given placeholder', () => 
     assert.equal(buildCampaignIdFilterClause(42, 'cie', '$3'), ' AND cie.campaign_id = $3');
 });
 
-test('typed and follow-up queries append a campaign_id filter', () => {
+test('typed and reply/bounce queries append a campaign_id filter', () => {
     const extraClause = buildCampaignIdFilterClause(42, 'cie', '$3');
     const emailsSql = buildEmailsSentCoreSql(PERIOD_CONFIG_7D, extraClause);
-    const followUpSql = buildFollowUpStatsQuery(
+    const replyBounceSql = buildReplyBounceStatsQuery(
         `NOW() - INTERVAL '7 days'`,
-        buildCampaignIdFilterClause(42, 'fus', '$2')
+        buildCampaignIdFilterClause(42, 'cie', '$3')
     );
 
     assert.match(emailsSql, /cie\.campaign_id = \$3/);
-    assert.match(followUpSql, /fus\.campaign_id = \$2/);
+    assert.match(replyBounceSql, /cie\.campaign_id = \$3/);
 });
 
 test('recent events query keeps client_id-first filter and limit', () => {
@@ -267,7 +274,7 @@ test('mergeCoreAndDetailsAnalytics keeps core outreach metrics and overlays even
             ],
             eventTypeRows: [{ event_type: 'email_sent' }],
             recentEvents: [{ id: '1' }],
-            followUpStats: { follow_up_sent: 2 }
+            replyBounceStats: { replied_contacts: 5, bounced_contacts: 2 }
         }
     );
 
@@ -277,6 +284,7 @@ test('mergeCoreAndDetailsAnalytics keeps core outreach metrics and overlays even
     assert.equal(merged.summary.total_events, 40);
     assert.equal(merged.byHour[0].count, 10);
     assert.equal(merged.byHour[0].emails_sent, 4);
-    assert.equal(merged.followUpStats.follow_up_sent, 2);
+    assert.equal(merged.replyBounceStats.replied_contacts, 5);
+    assert.equal(merged.replyBounceStats.bounced_contacts, 2);
     assert.equal(merged.recentEvents.length, 1);
 });

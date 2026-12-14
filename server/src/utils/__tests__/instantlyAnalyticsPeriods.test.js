@@ -8,7 +8,7 @@ import {
 } from '../instantlyAnalyticsPeriods.js';
 import {
     buildEmailsSentCoreSql,
-    buildFollowUpStatsQuery,
+    buildReplyBounceStatsQuery,
     buildInstantlyEventPeriodFilterSql,
     buildInstantlyEventTypesQuery,
     buildInstantlyRecentEventsQuery,
@@ -81,7 +81,7 @@ test('custom ranges add an upper bound to every query; presets stay unchanged', 
         buildPositiveRepliesCoreSql(custom.eventFloorSql, custom.bucketUnit, '', custom.eventCeilSql),
         buildInstantlyEventTypesQuery(custom.eventFloorSql, '', custom.eventCeilSql),
         buildInstantlyRecentEventsQuery(custom.eventFloorSql, '', custom.eventCeilSql),
-        buildFollowUpStatsQuery(custom.eventFloorSql, '', custom.eventCeilSql)
+        buildReplyBounceStatsQuery(custom.eventFloorSql, '', custom.eventCeilSql)
     ];
     for (const sql of sqls) assert.ok(sql.includes(ceil), sql.slice(0, 200));
 
@@ -90,7 +90,7 @@ test('custom ranges add an upper bound to every query; presets stay unchanged', 
         buildEmailsSentCoreSql(preset),
         buildMeetingsBookedCoreSql(preset),
         buildPositiveRepliesCoreSql(preset.eventFloorSql, preset.bucketUnit),
-        buildFollowUpStatsQuery(preset.eventFloorSql)
+        buildReplyBounceStatsQuery(preset.eventFloorSql)
     ]) {
         assert.ok(!sql.includes(' < '), sql.slice(0, 200));
     }

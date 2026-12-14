@@ -272,13 +272,30 @@ export function buildInstantlyEventTypesQuery(eventFloorSql, eventTypeFilterClau
     `;
 }
 
-export function buildFollowUpStatsQuery(eventFloorSql, extraClause = '', eventCeilSql = null) {
+export const REPLY_EVENT_TYPES = ['reply_received', 'auto_reply_received'];
+export const BOUNCE_EVENT_TYPES = ['email_bounced'];
+
+/**
+ * Contacts who replied (auto-replies included) and contacts who bounced in the
+ * window. Typed event_type list so it stays on the
+ * (agency_id, client_id, event_type, event_timestamp) INCLUDE (contact_id) index.
+ */
+export function buildReplyBounceStatsQuery(eventFloorSql, extraClause = '', eventCeilSql = null) {
+    const list = (types) => types.map((type) => `'${type}'`).join(', ');
     return `
-        SELECT COUNT(*)::int AS follow_up_sent
-        FROM follow_up_sends fus
-        WHERE fus.client_id = $1
-          AND fus.status = 'sent'
-          AND fus.updated_at >= ${eventFloorSql}${ceilingSql('fus.updated_at', eventCeilSql)}${extraClause}
+        SELECT
+            COUNT(DISTINCT cie.contact_id) FILTER (
+                WHERE cie.event_type IN (${list(REPLY_EVENT_TYPES)})
+            )::int AS replied_contacts,
+            COUNT(DISTINCT cie.contact_id) FILTER (
+                WHERE cie.event_type IN (${list(BOUNCE_EVENT_TYPES)})
+            )::int AS bounced_contacts
+        FROM contact_instantly_events cie
+        WHERE cie.agency_id = $1
+          AND cie.client_id = $2
+          AND cie.event_type IN (${list([...REPLY_EVENT_TYPES, ...BOUNCE_EVENT_TYPES])})
+          AND cie.contact_id IS NOT NULL
+          AND cie.event_timestamp >= ${eventFloorSql}${ceilingSql('cie.event_timestamp', eventCeilSql)}${extraClause}
     `;
 }
 
@@ -542,8 +559,8 @@ export async function loadInstantlyEventAnalyticsDetails({
         ? [agencyId, sqlClientId, ...eventTypeFilter.params, campaignId]
         : [agencyId, sqlClientId, ...eventTypeFilter.params];
     const periodFilterSql = buildInstantlyEventPeriodFilterSql(periodConfig.eventFloorSql, 'cie', periodConfig.eventCeilSql);
-    const followUpClause = buildCampaignIdFilterClause(campaignId, 'fus', '$2');
-    const followUpParams = campaignId ? [sqlClientId, campaignId] : [sqlClientId];
+    const replyBounceClause = buildCampaignIdFilterClause(campaignId, 'cie', '$3');
+    const replyBounceParams = campaignId ? [agencyId, sqlClientId, campaignId] : [agencyId, sqlClientId];
 
     // In "all" mode the cards and chart come from core; the all-event summary and
     // bucket counts are only shown for a single event type, and they scan every
@@ -557,7 +574,7 @@ export async function loadInstantlyEventAnalyticsDetails({
             bucketCountsResult,
             eventTypesResult,
             recentEventsResult,
-            followUpStatsResult
+            replyBounceStatsResult
         ] = await Promise.all([
             needsEventScans
                 ? pool.query(
@@ -584,14 +601,15 @@ export async function loadInstantlyEventAnalyticsDetails({
                 analyticsParams
             ),
             pool.query(
-                buildFollowUpStatsQuery(periodConfig.eventFloorSql, followUpClause, periodConfig.eventCeilSql),
-                followUpParams
+                buildReplyBounceStatsQuery(periodConfig.eventFloorSql, replyBounceClause, periodConfig.eventCeilSql),
+                replyBounceParams
             )
         ]);
 
         const summaryRow = summaryResult.rows[0] || {};
-        const followUpStats = followUpStatsResult.rows[0] || {
-            follow_up_sent: 0
+        const replyBounceStats = replyBounceStatsResult.rows[0] || {
+            replied_contacts: 0,
+            bounced_contacts: 0
         };
 
         return {
@@ -605,7 +623,7 @@ export async function loadInstantlyEventAnalyticsDetails({
             }),
             eventTypeRows: eventTypesResult.rows,
             recentEvents: recentEventsResult.rows,
-            followUpStats
+            replyBounceStats
         };
     });
 }
@@ -659,6 +677,6 @@ export function mergeCoreAndDetailsAnalytics(core, details) {
         })),
         eventTypeRows: details?.eventTypeRows || [],
         recentEvents: details?.recentEvents || [],
-        followUpStats: details?.followUpStats || { follow_up_sent: 0 }
+        replyBounceStats: details?.replyBounceStats || { replied_contacts: 0, bounced_contacts: 0 }
     };
 }

@@ -886,7 +886,8 @@ const INSTANTLY_ANALYTICS_SUMMARY_DEFAULTS = {
     first_event_at: null,
     last_event_at: null,
     positive_replies: 0,
-    follow_up_sent: 0
+    replied_contacts: 0,
+    bounced_contacts: 0
 };
 
 function buildInstantlyAnalyticsRealtimeConfig() {
@@ -952,7 +953,7 @@ function buildInstantlyAnalyticsPayload({
         summary: {
             ...INSTANTLY_ANALYTICS_SUMMARY_DEFAULTS,
             ...(analytics.summary || {}),
-            ...(analytics.followUpStats || {})
+            ...(analytics.replyBounceStats || {})
         },
         byHour: analytics.byHour || [],
         recentEvents: analytics.recentEvents || []

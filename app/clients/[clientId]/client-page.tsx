@@ -39,7 +39,7 @@ const InstantlyEventAnalyticsChart = dynamic(
     () => import("@/components/instantly-event-analytics-chart"),
     { ssr: false },
 );
-import { CalendarCheck, Download, Filter, MessageCircleCheck, MessageCircleReply, Pause, Play, SendHorizontal, X } from "lucide-react";
+import { CalendarCheck, Download, Filter, MailX, MessageCircleCheck, MessageCircleReply, Pause, Play, SendHorizontal, X } from "lucide-react";
 import {
     ALL_PIPELINE_STAGE_KEYS,
     isShoppingAuditPipelineJob,
@@ -405,7 +405,9 @@ type InstantlyEventAnalyticsSummary = {
     bounce_events: number;
     first_event_at: string | null;
     last_event_at: string | null;
-    follow_up_sent: number;
+    // Contacts who replied (auto-replies included) / bounced in the window.
+    replied_contacts: number;
+    bounced_contacts: number;
 };
 
 type InstantlyEventAnalyticsByHourRow = {
@@ -10267,6 +10269,13 @@ export default function ClientPage() {
                                 const bookingRatePercent = displayAnalytics && (displayAnalytics.summary.positive_replies ?? 0) > 0
                                     ? ((displayAnalytics.summary.meetings_booked ?? 0) / displayAnalytics.summary.positive_replies) * 100
                                     : 0;
+                                const contactsEmailed = summary?.contacts_emailed ?? 0;
+                                const replyRatePercent = contactsEmailed > 0
+                                    ? ((summary?.replied_contacts ?? 0) / contactsEmailed) * 100
+                                    : 0;
+                                const bounceRatePercent = contactsEmailed > 0
+                                    ? ((summary?.bounced_contacts ?? 0) / contactsEmailed) * 100
+                                    : 0;
                                 const analyticsStatCards: AnalyticsStatCard[] = isFiltered
                                     ? [
                                         {
@@ -10322,6 +10331,17 @@ export default function ClientPage() {
                                             icon: <SendHorizontal width={18} height={18} strokeWidth={1.8} />
                                         },
                                         {
+                                            key: "replied_contacts",
+                                            label: "Replies",
+                                            value: summary?.replied_contacts ?? 0,
+                                            secondaryLine: {
+                                                value: `${replyRatePercent.toFixed(2)}%`,
+                                                label: "Reply Rate",
+                                            },
+                                            border: "var(--app-border-mid)",
+                                            icon: <MessageCircleReply width={18} height={18} strokeWidth={1.8} />
+                                        },
+                                        {
                                             key: "positive_replies",
                                             label: "Positive replies",
                                             value: summary?.positive_replies ?? 0,
@@ -10342,22 +10362,24 @@ export default function ClientPage() {
                                             },
                                             border: "var(--app-border-mid)",
                                             icon: <CalendarCheck width={18} height={18} strokeWidth={1.8} />
+                                        },
+                                        {
+                                            key: "bounced_contacts",
+                                            label: "Bounced",
+                                            value: summary?.bounced_contacts ?? 0,
+                                            secondaryLine: {
+                                                value: `${bounceRatePercent.toFixed(2)}%`,
+                                                label: "Bounce Rate",
+                                            },
+                                            border: "var(--app-border-mid)",
+                                            icon: <MailX width={18} height={18} strokeWidth={1.8} />
                                         }
                                     ];
 
-                                const followUpCard: AnalyticsStatCard = {
-                                    key: "follow_up_sent",
-                                    label: "Warm Follow-ups",
-                                    value: summary?.follow_up_sent ?? 0,
-                                    secondaryLine: displayAnalytics?.window?.label
-                                        ? { value: displayAnalytics.window.label, label: "" }
-                                        : undefined,
-                                    border: "rgba(234, 179, 8, 0.28)",
-                                    icon: <MessageCircleReply width={18} height={18} strokeWidth={1.8} />
-                                };
-
+                                // Reply and bounce counts arrive with the details payload, not the core snapshot.
+                                const detailsCardKeys = new Set(["replied_contacts", "bounced_contacts"]);
                                 const cardIsLoading = (key: string) => {
-                                    if (key === "follow_up_sent") return showDetailsLoading;
+                                    if (detailsCardKeys.has(key)) return showDetailsLoading || showCoreLoading;
                                     if (isFiltered) return showDetailsLoading;
                                     return showCoreLoading;
                                 };
@@ -10374,7 +10396,7 @@ export default function ClientPage() {
                                 gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
                                 gap: "1rem"
                             }}>
-                                {[...analyticsStatCards, followUpCard].map((card) => (
+                                {analyticsStatCards.map((card) => (
                                     <div
                                         key={card.key}
                                         style={{
