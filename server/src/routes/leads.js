@@ -35,7 +35,7 @@ import {
 } from '../services/leadListSql.js';
 import * as queries from '../services/db/queries.js';
 import { pool } from '../lib/db.js';
-import { INTERACTIVE_STATEMENT_TIMEOUT_MS, queryWithStatementTimeout } from '../config/db.js';
+import { INTERACTIVE_STATEMENT_TIMEOUT_MS, queryWithStatementTimeout, requestAbortSignal } from '../config/db.js';
 import { batchDetectKlaviyo } from '../services/detectKlaviyo.js';
 import { normalizeDomain } from '../utils/domain.js';
 import { SIGNAL_TYPES } from '../services/shoppingAudit/constants.js';
@@ -2755,6 +2755,8 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
  * Authorization: Bearer <idToken> (required)
  */
 router.get('/leads', verifyFirebaseToken, async (req, res) => {
+    // Cancels the slow (filtered / count) queries when the browser cancels the request.
+    const signal = requestAbortSignal(req, res);
     try {
         setNoStoreHeaders(res);
         const agencyId = req.agencyId;
@@ -2854,7 +2856,7 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
         }
 
         if (isCountOnly) {
-            const countResult = await queryWithStatementTimeout(countQuery, filterParams);
+            const countResult = await queryWithStatementTimeout(countQuery, filterParams, undefined, { signal });
             const total = parseInt(countResult.rows[0]?.count || 0, 10);
             return res.json({
                 leads: [],
@@ -3125,13 +3127,13 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
         // cluster ceiling. Export still uses the timeout wrapper.
         const result = isTableView && !hasDynamicFilters
             ? await pool.query(contactsQuery, params)
-            : await queryWithStatementTimeout(contactsQuery, params);
+            : await queryWithStatementTimeout(contactsQuery, params, undefined, { signal });
         const hasMore = result.rows.length > parsedLimit;
         const pagedRows = hasMore ? result.rows.slice(0, parsedLimit) : result.rows;
         let total = null;
 
         if (shouldIncludeTotal) {
-            const countResult = await queryWithStatementTimeout(countQuery, filterParams);
+            const countResult = await queryWithStatementTimeout(countQuery, filterParams, undefined, { signal });
             total = parseInt(countResult.rows[0]?.count || 0, 10);
         }
 
@@ -3145,6 +3147,11 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
             hasMore
         });
     } catch (error) {
+        // The browser cancelled: its query was stopped in Postgres and nobody is listening.
+        if (signal.aborted || error?.name === 'AbortError') {
+            console.info(`[leads] query cancelled by the client (countOnly=${isCountOnlyRequest(req)})`);
+            return;
+        }
         console.error('Error fetching leads:', error);
         const friendly = describeLeadListError(error, { countOnly: isCountOnlyRequest(req) });
         if (friendly) {

@@ -2752,8 +2752,10 @@ export default function ClientPage() {
     const leadTotalRequestSeqRef = useRef(0);
     const leadTotalAbortRef = useRef<AbortController | null>(null);
     const [leadTotalStatus, setLeadTotalStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-    const [leadTotalError, setLeadTotalError] = useState<{ message: string; timedOut: boolean } | null>(null);
+    const [leadTotalError, setLeadTotalError] = useState<{ message: string; timedOut: boolean; canceled?: boolean } | null>(null);
     const [leadsLoadError, setLeadsLoadError] = useState<string | null>(null);
+    // True after the user cancels the running lead query (rows and count), until the next run.
+    const [leadQueryCanceled, setLeadQueryCanceled] = useState(false);
     const [leadModalTab, setLeadModalTab] = useState<'detail' | 'insights'>('detail');
     const [emailCopied, setEmailCopied] = useState(false);
     const [phoneCopied, setPhoneCopied] = useState(false);
@@ -4489,6 +4491,7 @@ export default function ClientPage() {
         const requestSeq = ++leadTotalRequestSeqRef.current;
         setLeadTotalStatus('loading');
         setLeadTotalError(null);
+        setLeadQueryCanceled(false);
         try {
             const idToken = await getAccessToken();
             if (!idToken) return;
@@ -4556,6 +4559,7 @@ export default function ClientPage() {
             }));
             setLeadTotalStatus('loading');
             setLeadsLoadError(null);
+            setLeadQueryCanceled(false);
             setLeadsLoadingMore(false);
             setLeadsLoading(true);
         } else {
@@ -4678,6 +4682,36 @@ export default function ClientPage() {
     fetchLeadsRef.current = fetchLeads;
     const fetchLeadTotalRef = useRef(fetchLeadTotal);
     fetchLeadTotalRef.current = fetchLeadTotal;
+
+    // Stops the running lead query: aborts the rows and count requests (the
+    // server then cancels the Postgres queries) and drops any late responses.
+    const cancelLeadQuery = useCallback(() => {
+        leadRowsAbortRef.current?.abort();
+        leadRowsAbortRef.current = null;
+        leadRowsRequestSeqRef.current += 1;
+        leadTotalAbortRef.current?.abort();
+        leadTotalAbortRef.current = null;
+        leadTotalRequestSeqRef.current += 1;
+        setLeadsLoading(false);
+        setLeadsLoadingMore(false);
+        setLeadsHasMore(false);
+        setLeadsLoadError(null);
+        setStats((prev) => ({ total: null, verified: prev.verified, unverified: 0 }));
+        setLeadTotalError({ message: 'Query canceled', timedOut: false, canceled: true });
+        setLeadTotalStatus('error');
+        setLeadQueryCanceled(true);
+    }, []);
+
+    // Runs the current search and filters again (same as changing them).
+    const rerunLeadQuery = useCallback(() => {
+        setLeads([]);
+        setLeadsCursor(0);
+        setLeadsHasMore(true);
+        void fetchLeadsRef.current(true);
+        if (!(isSingleLeadEmailSearch(debouncedLeadSearch) && appliedLeadFilters.length === 0)) {
+            void fetchLeadTotalRef.current();
+        }
+    }, [appliedLeadFilters.length, debouncedLeadSearch]);
 
     useEffect(() => {
         if (!followUpPreviewModalOpen || !user || !clientId) return;
@@ -9566,15 +9600,15 @@ export default function ClientPage() {
                             {leadTotalUnavailable ? (
                                 <>
                                     <span title={leadTotalError?.message}>
-                                        {leadTotalError?.timedOut ? 'Count timed out' : 'Count unavailable'}
+                                        {leadTotalError?.canceled ? 'Canceled' : leadTotalError?.timedOut ? 'Count timed out' : 'Count unavailable'}
                                     </span>
                                     <span aria-hidden="true">·</span>
                                     <button
                                         type="button"
                                         className="pipeline-run__link"
-                                        onClick={() => { void fetchLeadTotal(); }}
+                                        onClick={() => { if (leadQueryCanceled) rerunLeadQuery(); else void fetchLeadTotal(); }}
                                     >
-                                        Retry
+                                        {leadQueryCanceled ? 'Run again' : 'Retry'}
                                     </button>
                                 </>
                             ) : displayedLeadTotalLabel}
@@ -9628,7 +9662,7 @@ export default function ClientPage() {
                     flexWrap: 'wrap',
                     alignItems: 'center'
                 }}>
-                    {leadsLoading && (
+                    {(leadsLoading || (hasActiveLeadQuery && leadTotalStatus === 'loading')) && (
                         <div style={{
                             display: 'flex',
                             alignItems: 'center',
@@ -9641,7 +9675,15 @@ export default function ClientPage() {
                                 <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3" strokeOpacity="0.25"/>
                                 <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/>
                             </svg>
-                            {allLeadsCached ? 'Filtering...' : 'Loading leads...'}
+                            {leadsLoading ? (allLeadsCached ? 'Filtering...' : 'Loading leads...') : 'Counting matches...'}
+                            <button
+                                type="button"
+                                className="secondary-button"
+                                style={{ padding: '0.2rem 0.65rem', fontSize: '0.8rem' }}
+                                onClick={cancelLeadQuery}
+                            >
+                                Cancel
+                            </button>
                         </div>
                     )}
                 </div>
@@ -9714,7 +9756,18 @@ export default function ClientPage() {
                                     <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/>
                                 </svg>
                                 <p>Loading leads...</p>
+                                <button type="button" className="secondary-button" onClick={cancelLeadQuery}>
+                                    Cancel
+                                </button>
                             </div>
+                        </div>
+                    ) : leadQueryCanceled && filteredLeads.length === 0 ? (
+                        <div className="pipeline-panel__empty">
+                            <p>Query canceled.</p>
+                            <p className="pipeline-panel__subtitle">Change the search or filters, or run it again.</p>
+                            <button type="button" className="secondary-button" onClick={rerunLeadQuery}>
+                                Run again
+                            </button>
                         </div>
                     ) : leadsLoadError && filteredLeads.length === 0 ? (
                         <div className="pipeline-panel__empty">

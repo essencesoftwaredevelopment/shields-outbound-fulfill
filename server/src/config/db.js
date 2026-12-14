@@ -76,30 +76,76 @@ export const INTERACTIVE_STATEMENT_TIMEOUT_MS = Number(
  * safe on a pooled connection — it reverts on COMMIT/ROLLBACK rather than leaking
  * into whatever runs next on that client.
  *
- * Throws Postgres error code 57014 (`query_canceled`) on expiry.
+ * `signal` (optional): aborting it cancels the running statement in Postgres
+ * (pg_cancel_backend on this transaction's backend), so a request the browser
+ * gave up on stops using the database and frees its pool slot. The backend pid
+ * is read inside the transaction, so it is the real server process even behind
+ * a transaction-mode pooler.
+ *
+ * Throws Postgres error code 57014 (`query_canceled`) on expiry or cancel; an
+ * aborted call throws an AbortError instead.
  */
 export async function queryWithStatementTimeout(
     text,
     params = [],
-    timeoutMs = INTERACTIVE_STATEMENT_TIMEOUT_MS
+    timeoutMs = INTERACTIVE_STATEMENT_TIMEOUT_MS,
+    { signal } = {}
 ) {
     const budget = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
         ? Math.floor(Number(timeoutMs))
         : INTERACTIVE_STATEMENT_TIMEOUT_MS;
 
+    if (signal?.aborted) throw abortError();
     const client = await pool.connect();
+    let onAbort = null;
     try {
-        await client.query('BEGIN');
-        await client.query(`SET LOCAL statement_timeout = ${budget}`);
+        if (signal) {
+            // One round trip: BEGIN + timeout + the backend pid to cancel on abort.
+            const results = await client.query(
+                `BEGIN; SET LOCAL statement_timeout = ${budget}; SELECT pg_backend_pid() AS pid`
+            );
+            const pid = Number(results[results.length - 1]?.rows?.[0]?.pid);
+            if (signal.aborted) throw abortError();
+            onAbort = () => {
+                if (!Number.isFinite(pid)) return;
+                pool.query('SELECT pg_cancel_backend($1)', [pid]).catch((err) => {
+                    logDbError('⚠️ [DB] pg_cancel_backend failed', err);
+                });
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+        } else {
+            await client.query('BEGIN');
+            await client.query(`SET LOCAL statement_timeout = ${budget}`);
+        }
         const result = await client.query(text, params);
         await client.query('COMMIT');
         return result;
     } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
+        if (signal?.aborted) throw abortError();
         throw err;
     } finally {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
         client.release();
     }
+}
+
+function abortError() {
+    const error = new Error('Query aborted');
+    error.name = 'AbortError';
+    return error;
+}
+
+/**
+ * An AbortSignal that fires when the client of an Express request goes away
+ * before the response is sent (browser cancel, tab closed, superseded fetch).
+ */
+export function requestAbortSignal(req, res) {
+    const controller = new AbortController();
+    res.on('close', () => {
+        if (!res.writableEnded) controller.abort();
+    });
+    return controller.signal;
 }
 
 export async function testConnection() {
