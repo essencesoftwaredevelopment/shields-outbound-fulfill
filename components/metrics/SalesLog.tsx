@@ -564,8 +564,8 @@ export function SalesLog({ clientId, onChanged }: { clientId: string; onChanged:
 
     const [open, setOpen] = useState(false);
 
-    // Past calls nobody marked count as held in the metrics.
-    const assumedHeld = (call: SalesCall) => (
+    // Past calls with no recording and not marked held count as not held in the metrics.
+    const notHeld = (call: SalesCall) => (
         call.call_status === "booked" && call.call_at !== null && new Date(call.call_at).getTime() < (log?.loadedAt ?? 0)
     );
 
@@ -600,7 +600,7 @@ export function SalesLog({ clientId, onChanged }: { clientId: string; onChanged:
             {open && (
             <>
             <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--app-text-faint)" }}>
-                Calendly bookings appear here automatically. Past calls count as held unless you mark them a no-show; mark good fit,
+                Calendly bookings appear here automatically. A call counts as held once its Fathom recording comes in (or you mark it held); past calls without one count as not held. Mark good fit,
                 proposal sent and won or lost as they happen. Add existing retainer clients too, so churn and lifetime value count them.
             </p>
 
@@ -647,8 +647,8 @@ export function SalesLog({ clientId, onChanged }: { clientId: string; onChanged:
                                         )}
                                     </td>
                                     <td style={cellStyle}>
-                                        {assumedHeld(call)
-                                            ? <span style={{ color: "var(--app-text-faint)" }}>Held (assumed)</span>
+                                        {notHeld(call)
+                                            ? <span style={{ color: "var(--app-text-faint)" }} title="No recording yet. Mark it held if the call happened.">Not held</span>
                                             : CALL_STATUS_LABEL[call.call_status]}
                                     </td>
                                     <td style={cellStyle}>{call.qualified === null ? "—" : call.qualified ? "Yes" : "No"}</td>

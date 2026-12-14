@@ -245,12 +245,8 @@ function buildSalesLists({ bookedInPeriod, instantlyBooked, held, proposals, won
         });
     }
 
-    // Calls held only (marked held, or past and not marked a no-show).
-    const showRate = held.map((call) => listEntry(
-        call,
-        call.call_status === 'booked' ? 'Held (assumed)' : 'Held',
-        call.call_at
-    ));
+    // Calls held only (a recording came in, or marked held by hand).
+    const showRate = held.map((call) => listEntry(call, 'Held', call.call_at));
 
     const qualified = held.map((call) => listEntry(
         call,
@@ -300,25 +296,26 @@ export function computeSalesMetrics(calls, { start, end, now = new Date(), posit
     for (const entry of instantlyBooked) bookedPeople.add(`contact:${entry.contact_id}`);
     const callsBooked = bookedPeople.size;
     const callsDue = calls.filter((c) => inPeriod(c.call_at) && toTime(c.call_at) <= nowTime && c.call_status !== 'canceled');
-    // A past call that wasn't canceled counts as held unless it was marked a
-    // no-show (in Calendly, via the invitee_no_show webhook, or in the sales log).
+    // A call counts as held only once it is marked held: a Fathom recording
+    // does that automatically, or someone sets it in the sales log. A past call
+    // still marked "booked" (no recording) counts as not held, like a no-show.
     // Every sales card counts people, not sales-log rows: someone who booked
     // twice (two rows) counts once, so each rate matches its list.
     // A person counts as held if any of their past calls was held.
     const held = onePerPerson(
-        callsDue.filter((c) => c.call_status === 'held' || c.call_status === 'booked'),
+        callsDue.filter((c) => c.call_status === 'held'),
         (c) => c.call_at,
         (group) => ({
             // Good fit if any held call said so; not a fit if any said no; else undecided.
             qualified: group.some((c) => c.qualified === true) ? true
-                : group.some((c) => c.qualified === false) ? false : null,
-            call_status: group.some((c) => c.call_status === 'held') ? 'held' : 'booked'
+                : group.some((c) => c.qualified === false) ? false : null
         })
     );
     const heldKeys = new Set(held.map(personKey));
-    const noShows = onePerPerson(callsDue.filter((c) => c.call_status === 'no_show'), (c) => c.call_at)
-        .filter((c) => !heldKeys.has(personKey(c)));
-    const assumedHeld = held.filter((c) => c.call_status === 'booked');
+    const noShows = onePerPerson(
+        callsDue.filter((c) => c.call_status === 'no_show' || c.call_status === 'booked'),
+        (c) => c.call_at
+    ).filter((c) => !heldKeys.has(personKey(c)));
     const qualified = held.filter((c) => c.qualified === true);
     // Until a step has been recorded at least once, its rate is "not tracked" (null), not 0%.
     const tracksQualified = calls.some((c) => c.qualified !== null && c.qualified !== undefined);
@@ -412,7 +409,6 @@ export function computeSalesMetrics(calls, { start, end, now = new Date(), posit
             callsDue: callsDue.length,
             callsHeld: held.length,
             noShows: noShows.length,
-            callsAssumedHeld: assumedHeld.length,
             // People who canceled without rebooking count as not showing.
             showRate: ratio(held.length, held.length + noShows.length + canceledPeople),
             qualified: qualified.length,

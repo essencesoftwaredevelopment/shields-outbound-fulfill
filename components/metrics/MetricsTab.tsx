@@ -324,7 +324,7 @@ export function MetricsTab({ clientId }: { clientId: string }) {
                                 secondary={{ value: formatNumber(sales?.callsHeld), label: "Calls held" }}
                                 icon={<UserCheck {...ICON_PROPS} />}
                                 status={atLeast(sales?.showRate, 0.7, 0.5)}
-                                hint={`Calls held ÷ (held + no-shows + people who canceled). Past Calendly calls count as held unless marked a no-show in Calendly. Target: 70%+.`}
+                                hint={`Calls held ÷ (held + no-shows + people who canceled). A call counts as held once its Fathom recording comes in or it's marked held; past calls without one count as not held. Target: 70%+.`}
                             />
                             <MetricCard
                                 label="Proposal rate"

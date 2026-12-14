@@ -120,16 +120,15 @@ test('computeSalesMetrics: funnel ratios inside the period', () => {
     assert.equal(sales.callsBooked, 6);
     assert.equal(sales.callsCanceled, 1);
     assert.equal(sales.bookingRate, 6 / 20);
-    // calls 1 and 2 marked held, call 4 past and not canceled: assumed held
-    assert.equal(sales.callsHeld, 3);
-    assert.equal(sales.noShows, 1);
-    assert.equal(sales.callsAssumedHeld, 1);
+    // calls 1 and 2 marked held; call 4 past with no recording: not held
+    assert.equal(sales.callsHeld, 2);
+    assert.equal(sales.noShows, 2);
     // held ÷ (held + no-shows + people who canceled)
-    assert.equal(sales.showRate, 3 / 5);
-    assert.equal(sales.qualifiedRate, 1 / 3);
-    assert.equal(sales.proposalRate, 2 / 3);
+    assert.equal(sales.showRate, 2 / 5);
+    assert.equal(sales.qualifiedRate, 1 / 2);
+    assert.equal(sales.proposalRate, 2 / 2);
     assert.equal(sales.closeRate, 1 / 2);
-    assert.equal(sales.overallCloseRate, 1 / 3);
+    assert.equal(sales.overallCloseRate, 1 / 2);
     assert.equal(sales.avgDaysToClose, 3);
     assert.deepEqual(sales.lostReasons, { price: 1 });
 
@@ -147,7 +146,7 @@ test('computeSalesMetrics: funnel ratios inside the period', () => {
     assert.equal(money.mrr, 2000);
 });
 
-test('computeSalesMetrics: Calendly-only data assumes held and leaves untracked steps null', () => {
+test('computeSalesMetrics: a past call with no recording is not held; untracked steps stay null', () => {
     const { start, end } = resolvePeriod('7d', NOW);
     const calls = [
         call({ id: 1, booked_at: '2026-10-27T10:00:00Z', call_at: '2026-10-28T15:00:00Z' }),
@@ -155,8 +154,9 @@ test('computeSalesMetrics: Calendly-only data assumes held and leaves untracked 
         call({ id: 3, booked_at: '2026-10-28T11:00:00Z', call_at: '2026-11-04T15:00:00Z' })
     ];
     const { sales } = computeSalesMetrics(calls, { start, end, now: NOW, positives: 10 });
-    assert.equal(sales.callsHeld, 1);
-    assert.equal(sales.showRate, 1 / 2);
+    assert.equal(sales.callsHeld, 0);
+    assert.equal(sales.noShows, 2);
+    assert.equal(sales.showRate, 0);
     assert.equal(sales.qualifiedRate, null);
     assert.equal(sales.proposalRate, null);
     assert.equal(sales.closeRate, null);
@@ -277,9 +277,9 @@ test('computeSalesMetrics: lists the people behind each sales card', () => {
         'ghost.com:Canceled', 'instantly.com:Marked "meeting booked" in Instantly', 'past.com:Booked', 'won.com:Held'
     ]);
     assert.deepEqual(lists.showRate.map((e) => `${e.company}:${e.detail}`).sort(), [
-        'past.com:Held (assumed)', 'won.com:Held'
+        'won.com:Held'
     ]);
-    assert.deepEqual(lists.qualified.map((e) => e.detail).sort(), ['Good fit', 'Not decided']);
+    assert.deepEqual(lists.qualified.map((e) => e.detail).sort(), ['Good fit']);
     assert.deepEqual(lists.closes.map((e) => e.detail), ['Won']);
 });
 

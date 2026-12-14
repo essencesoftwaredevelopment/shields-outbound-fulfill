@@ -64,7 +64,6 @@ export type MetricsPayload = {
         callsDue: number;
         callsHeld: number;
         noShows: number;
-        callsAssumedHeld: number;
         showRate: number | null;
         qualified: number;
         qualifiedRate: number | null;
