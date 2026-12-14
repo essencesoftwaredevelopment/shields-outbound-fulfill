@@ -154,8 +154,49 @@ export function normalizeSalesCall(merged) {
     return next;
 }
 
-/** Copies the client's Calendly bookings into the sales log and mirrors cancellations. */
+/**
+ * Copies the client's Calendly bookings into the sales log and mirrors cancellations.
+ *
+ * A booking first adopts an existing sales log row for the same person whose
+ * call is within a day of the booking and has no booking yet, so it doesn't add
+ * a second row for one call. That row is usually one a Fathom recording made
+ * (held) before the booking was synced, or one added by hand. The adopted row
+ * keeps its status and takes the booking's booked-at time.
+ */
 export async function syncCalendlyBookings(clientRow, db = pool) {
+    await db.query(
+        `WITH candidates AS (
+             SELECT b.id AS booking_id, s.id AS call_id,
+                    ABS(EXTRACT(EPOCH FROM (s.call_at - b.start_time))) AS gap,
+                    CASE WHEN COALESCE(b.raw_invitee->>'created_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+                         THEN (b.raw_invitee->>'created_at')::timestamptz
+                         ELSE b.created_at END AS booked_at
+             FROM calendly_bookings b
+             JOIN sales_calls s ON s.agency_id = b.agency_id AND s.client_id = b.client_id
+             WHERE b.agency_id = $1 AND b.client_id = $2
+               AND b.status <> 'canceled'
+               AND NOT EXISTS (SELECT 1 FROM sales_calls x WHERE x.calendly_booking_id = b.id)
+               AND s.calendly_booking_id IS NULL
+               AND s.call_status <> 'canceled'
+               AND (
+                   (b.contact_id IS NOT NULL AND s.contact_id = b.contact_id)
+                   OR (NULLIF(TRIM(b.invitee_email), '') IS NOT NULL
+                       AND LOWER(s.contact_email) = LOWER(TRIM(b.invitee_email)))
+               )
+               AND s.call_at IS NOT NULL AND b.start_time IS NOT NULL
+               AND ABS(EXTRACT(EPOCH FROM (s.call_at - b.start_time))) <= 86400
+         ), ranked AS (
+             SELECT *,
+                    ROW_NUMBER() OVER (PARTITION BY booking_id ORDER BY gap, call_id) AS booking_rank,
+                    ROW_NUMBER() OVER (PARTITION BY call_id ORDER BY gap, booking_id) AS call_rank
+             FROM candidates
+         )
+         UPDATE sales_calls s
+         SET calendly_booking_id = r.booking_id, booked_at = r.booked_at, updated_at = NOW()
+         FROM ranked r
+         WHERE s.id = r.call_id AND r.booking_rank = 1 AND r.call_rank = 1`,
+        [clientRow.agency_id, clientRow.id]
+    );
     await db.query(
         `INSERT INTO sales_calls (
              agency_id, client_id, contact_id, calendly_booking_id, company,
