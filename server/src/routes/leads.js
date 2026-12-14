@@ -1247,7 +1247,8 @@ function buildLeadListBaseWithClause(
         includeScopedCompanies = true,
         companyColumns = NARROW_COMPANY_COLUMNS,
         companyPrefilterSql = null,
-        textHitsCte = null
+        textHitsCte = null,
+        insightFlagSetCtes = ''
     } = {}
 ) {
     return `
@@ -1323,7 +1324,7 @@ function buildLeadListBaseWithClause(
                 FROM contact_insights
                 WHERE agency_id = $1
                 AND client_id = $2
-            )` : ''}
+            )` : ''}${insightFlagSetCtes}
         `;
 }
 
@@ -1727,7 +1728,8 @@ export async function buildLeadListFilterContext(agencyId, clientId, queryInput 
         requiresStatusLabels,
         companyColumns,
         companyPrefilterSql,
-        textHitsCte
+        textHitsCte,
+        insightFlagSetCtes: buildInsightFlagSetCtes(dynamicFilters)
     };
     const baseWithClause = buildLeadListBaseWithClause(
         requiresFilterCampaignStats,
@@ -1793,9 +1795,58 @@ function leadFiltersRequireStatusLabels(filters) {
     );
 }
 
+/**
+ * Yes / No on a contact_insights flag (Uses Klaviyo, Uses Shopify, Discovery
+ * Call Held) matches against a set of contact ids built once per query:
+ *
+ *   insight_uses_klaviyo_yes AS MATERIALIZED (SELECT contact_id FROM contact_insights …)
+ *   … AND c.id IN (SELECT contact_id FROM insight_uses_klaviyo_yes)
+ *
+ * Read through the filter_insights LEFT JOIN, Postgres probed contact_insights
+ * once per candidate contact: it guessed ~7k candidates where there were 275k,
+ * so "Uses Klaviyo + Store Country + Est. Monthly Sales" on ESSENCE Retention
+ * took 50.8s and hit the 45s statement timeout (2026-12-14). A plain
+ * `IN (SELECT … FROM contact_insights)` gets the same per-row plan. A
+ * MATERIALIZED set cannot be probed per row, so it is hashed once: 17.5s cold,
+ * 6s warm before idx_contact_insights_client_klaviyo_yes (migration 0087).
+ * "Is Empty" still reads fi: it must also match contacts with no insights row.
+ */
+const INSIGHT_FLAG_FIELDS = new Set(['uses_klaviyo', 'uses_shopify', 'discovery_call_held']);
+const INSIGHT_FLAG_OPS = { is_true: 'yes', is_false: 'no' };
+
+function insightFlagSetName(fieldKey, operatorKey) {
+    return `insight_${fieldKey}_${INSIGHT_FLAG_OPS[operatorKey]}`;
+}
+
+function isInsightFlagSetFilter(fieldKey, operatorKey) {
+    return INSIGHT_FLAG_FIELDS.has(fieldKey) && Boolean(INSIGHT_FLAG_OPS[operatorKey]);
+}
+
+/** `, name AS MATERIALIZED (…)` for each Yes / No flag filter. $1 agency, $2 client. */
+function buildInsightFlagSetCtes(filters) {
+    const sets = new Map();
+    for (const filter of filters) {
+        const fieldKey = normalizeOptionalText(filter?.field)?.toLowerCase() || '';
+        const operatorKey = normalizeOptionalText(filter?.op)?.toLowerCase() || '';
+        if (!isInsightFlagSetFilter(fieldKey, operatorKey)) continue;
+        const condition = operatorKey === 'is_true' ? 'IS TRUE' : 'IS FALSE';
+        sets.set(insightFlagSetName(fieldKey, operatorKey), `${fieldKey} ${condition}`);
+    }
+    return Array.from(sets, ([name, condition]) => `,
+            ${name} AS MATERIALIZED (
+                SELECT contact_id
+                FROM contact_insights
+                WHERE agency_id = $1
+                AND client_id = $2
+                AND ${condition}
+            )`).join('');
+}
+
 function leadFiltersRequireInsights(filters) {
     return filters.some((filter) => {
         const fieldKey = normalizeOptionalText(filter?.field)?.toLowerCase() || '';
+        const operatorKey = normalizeOptionalText(filter?.op)?.toLowerCase() || '';
+        if (isInsightFlagSetFilter(fieldKey, operatorKey)) return false;
         if (INSIGHTS_FILTER_FIELDS.has(fieldKey)) return true;
         if (fieldKey === LEAD_ACTIVITY_FIELD_KEY) {
             return leadActivityFilterNeedsJoins(filter?.op, filter?.value).insights;
@@ -2549,11 +2600,13 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
         }
 
         // ── boolean insight fields (fi alias = filter_insights CTE) ───────
-        if (fieldKey === 'uses_klaviyo' || fieldKey === 'uses_shopify' || fieldKey === 'discovery_call_held') {
-            const col = `fi.${fieldKey}`;
-            if (operatorKey === 'is_true') clauses.push(`${col} IS TRUE`);
-            else if (operatorKey === 'is_false') clauses.push(`${col} IS FALSE`);
-            else if (operatorKey === 'is_empty') clauses.push(`${col} IS NULL`);
+        // Yes / No read a materialized id set — see buildInsightFlagSetCtes.
+        if (INSIGHT_FLAG_FIELDS.has(fieldKey)) {
+            if (isInsightFlagSetFilter(fieldKey, operatorKey)) {
+                clauses.push(`c.id IN (SELECT contact_id FROM ${insightFlagSetName(fieldKey, operatorKey)})`);
+            } else if (operatorKey === 'is_empty') {
+                clauses.push(`fi.${fieldKey} IS NULL`);
+            }
             continue;
         }
 
@@ -4953,7 +5006,7 @@ router.post('/leads/insights/klaviyo/query', verifyFirebaseToken, async (req, re
                 FROM contact_insights
                 WHERE agency_id = $1
                 AND client_id = $2
-            )` : ''}
+            )` : ''}${buildInsightFlagSetCtes(dynamicFilters)}
             SELECT DISTINCT co.domain_normalized AS domain
             FROM contacts c
             JOIN scoped_companies co ON c.company_id = co.id
