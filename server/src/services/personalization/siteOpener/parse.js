@@ -22,6 +22,23 @@ const UI_LINE = /^(skip to (content|main)|search|clear|log ?in|sign ?in|sign ?up
 const PROMO_LINE = /(\d+\s?% off|\bsale\b|\bdiscount|free shipping|\brewards?\b|\bpoints\b|\bsavings?\b|\bcoupon|\bpromo|use code|\bdeals?\b|limited time|ends (today|tonight|soon))/i;
 const PRICE_LINE = /^(from |now |was |regular price |sale price )?[\p{Sc}]\s?[\d.,]+|^[\d.,]+\s?[\p{Sc}]|^[\d.,]+\s?(usd|eur|gbp|aud|cad|inr)$/iu;
 
+// The HTML library slows to minutes on some pages' large inline scripts, which freezes every other store
+// in the same batch. None of that markup is read here, so it is removed before parsing. JSON-LD stays.
+const MAX_PARSE_CHARS = 1_500_000;
+const UNREAD_MARKUP = [
+    /<!--[\s\S]*?-->/g,
+    /<script\b(?![^>]*application\/ld\+json)[^>]*>[\s\S]*?<\/script\s*>/gi,
+    /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi,
+    /<svg\b[^>]*>[\s\S]*?<\/svg\s*>/gi
+];
+
+/** Parse a page after dropping scripts, styles, drawings and comments. */
+export function parseDocument(html) {
+    let slim = String(html || '');
+    for (const re of UNREAD_MARKUP) slim = slim.replace(re, ' ');
+    return parse(slim.slice(0, MAX_PARSE_CHARS));
+}
+
 const decode = (s) =>
     String(s || '')
         .replace(/&nbsp;/g, ' ')
@@ -71,7 +88,7 @@ const ABOUT_TEXT = /^(about( us)?|our story|the story|who we are|our mission|mis
 
 /** Best same-site about/story/founder link anywhere on the page (menus and footer included), or null. */
 export function findAboutUrl(html, baseUrl) {
-    const root = typeof html === 'string' ? parse(html) : html;
+    const root = typeof html === 'string' ? parseDocument(html) : html;
     const base = new URL(baseUrl);
     const host = base.hostname.replace(/^www\./, '');
     let best = null;
@@ -157,7 +174,7 @@ export function fit(copy, maxChars) {
 
 /** Homepage: headline, featured product names, and the page's own copy. */
 export function parseHomepage(html) {
-    const root = parse(html);
+    const root = parseDocument(html);
     const facts = siteFacts(root);
     const main = mainContent(root);
     const featured = [];
@@ -176,7 +193,7 @@ export function parseHomepage(html) {
 
 /** About page: the page's own copy, with more room than the homepage. */
 export function parseAboutPage(html) {
-    const root = parse(html);
+    const root = parseDocument(html);
     return { text: fit(copyLines(lines(mainContent(root))), MAX_ABOUT_CHARS) };
 }
 

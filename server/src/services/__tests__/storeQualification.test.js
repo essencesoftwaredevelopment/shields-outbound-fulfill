@@ -285,3 +285,20 @@ describe('store qualification job options', () => {
         assert.equal(state.lastError, 'x');
     });
 });
+
+describe('store qualification page parsing', () => {
+    // somethinggreek.com, Dec 2026: icons whose <path> is never closed made the HTML library nest without
+    // end, froze the batch for minutes and left the job stuck. 1,500 of them take over a minute unstripped.
+    it('reads a page full of unclosed icon drawings quickly', async () => {
+        const { parseHomepage } = await import('../personalization/siteOpener/parse.js');
+        const script = '<div class="item"><span><svg class="icon"><path d="M8 1a5 5 0 010 1z" fill="currentColor">\n</svg></span></div>'.repeat(1500);
+        const html = `<html><head><meta name="description" content="Greek life apparel"><script type="application/ld+json">{"@type":"Organization","foundingDate":"2009"}</script></head><body><main>${script}<h1>Custom sorority shirts made to order</h1><p>We print every order by hand in our own shop.</p></main></body></html>`;
+        const started = Date.now();
+        const page = parseHomepage(html);
+        assert.ok(Date.now() - started < 2000);
+        assert.equal(page.headline, 'Custom sorority shirts made to order');
+        assert.equal(page.facts.description, 'Greek life apparel');
+        assert.equal(page.facts.founded, '2009');
+        assert.match(page.text, /print every order by hand/);
+    });
+});

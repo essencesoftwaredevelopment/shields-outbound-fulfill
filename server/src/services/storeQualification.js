@@ -15,8 +15,7 @@
  * it). The Dec 2026 fetch spike showed blocks arrive per egress IP when one
  * instance fetches hundreds of stores at once, so callers keep concurrency low.
  */
-import { parse as parseHtml } from 'node-html-parser';
-import { parseHomepage, copyLines, fit } from './personalization/siteOpener/parse.js';
+import { parseDocument, parseHomepage, copyLines, fit } from './personalization/siteOpener/parse.js';
 import { scrapeMarkdown } from './metaAds.js';
 import { DECISIONS_URL, DECISIONS_MODEL, parseDecisionsResponse } from './founderGrounding.js';
 
@@ -337,7 +336,7 @@ const buttonLabel = (text) => squeeze(String(text || '').replace(/[→›»!]+/g
  * page order, which is where a homepage puts what it most wants visitors to do.
  */
 function buttonFacts(html) {
-    const root = parseHtml(html);
+    const root = parseDocument(html);
     const main = root.querySelector('main') || root.querySelector('[role=main]') || root.querySelector('body') || root;
     for (const el of main.querySelectorAll('header,nav,footer,script,style,noscript,template,dialog,[role=dialog],form[action*=localization],select')) el.remove();
     for (const el of main.querySelectorAll('[class],[id]')) {
