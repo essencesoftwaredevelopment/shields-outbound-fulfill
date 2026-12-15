@@ -91,7 +91,11 @@ export function ruleVerdict({ products = null, home = null }) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const jitter = (ms) => ms + Math.floor(Math.random() * 500);
 const squeeze = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-const cut = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+// "Box of 10$350.00" -> "Box of 10 $350.00": tag-stripped product cards glue the price onto the name.
+const unglue = (s) => String(s || '').replace(/([^\s(])(?=[$€£¥]\s?\d)/g, '$1 ');
+// The trailing replace drops half an emoji left by the slice: a lone surrogate
+// makes the Decisions API reject the whole request body as invalid JSON.
+const cut = (s, max) => (s.length > max ? `${s.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd()}…` : s);
 
 /** Wait before retry number `attempt` (0-based): the store's Retry-After, else 2s, 4s, 8s. */
 export function backoffMs(attempt, retryAfterHeader) {
@@ -319,7 +323,7 @@ export function homepageFacts(html, finalUrl = '') {
         name: home.facts?.name || null,
         description: home.facts?.description || null,
         headline: home.headline || null,
-        featured: home.featured || [],
+        featured: (home.featured || []).map(unglue),
         copy
     };
 }
@@ -352,7 +356,7 @@ export function buildSignals({ products = null, home = null, feedEmpty = false }
             `${home.words} words of copy`
         ].filter(Boolean).join(', ')}`);
         lines.push(`Homepage links: ${b.shop} to products or shopping, ${b.contact} to contact or a quote, ${home.whatsapp} to WhatsApp`);
-        if (b.first.length) lines.push(`First buttons on the homepage: ${b.first.map((t) => cut(t, 28)).join('; ')}`);
+        if (b.first.length) lines.push(`First buttons on the homepage: ${b.first.map((t) => cut(unglue(t), 28)).join('; ')}`);
         if (!products) {
             lines.push(`Shop signs: cart or checkout ${home.cart ? 'present' : 'not found'}, prices ${home.pricesShown ? 'shown' : 'not shown'}`);
         }
@@ -401,7 +405,7 @@ export function signalsFromMarkdown(markdown) {
         'Read from: homepage (rendered in a browser)',
         `Site: language not stated, ${platform ? `built on ${platform}` : 'store platform not recognised'}, ${flat.split(' ').length} words of copy`,
         `Homepage links: ${shop} to products or shopping, ${contact} to contact or a quote, ${(raw.match(WHATSAPP_RE) || []).length} to WhatsApp`,
-        first.length ? `First buttons on the homepage: ${first.map((t) => cut(t, 28)).join('; ')}` : null,
+        first.length ? `First buttons on the homepage: ${first.map((t) => cut(unglue(t), 28)).join('; ')}` : null,
         `Shop signs: cart or checkout ${CART_RE.test(raw) ? 'present' : 'not found'}, prices ${PRICE_RE.test(raw) ? 'shown' : 'not shown'}`,
         wording.length ? `Homepage wording: mentions ${wording.join(' and ')}` : null,
         headline ? `Headline: ${cut(headline, 80)}` : null,
