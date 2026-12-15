@@ -4,11 +4,11 @@ export const DNS_QUERY_TIMEOUT_MS = Math.max(
     parseInt(process.env.DOMAIN_PREP_DNS_TIMEOUT_MS || '2500', 10)
 );
 
-// 50 at a time, with 4 record lookups each, flooded the resolver on a 30k job
-// and marked live stores unknown (job 1797311877028-0bwmlg: 26,602 of 30,986).
+// One lookup per domain. The old check ran four record queries at once, and
+// that flood — not this concurrency — marked live stores unknown.
 export const DNS_CHECK_CONCURRENCY = Math.max(
     1,
-    parseInt(process.env.DOMAIN_PREP_DNS_CONCURRENCY || '20', 10)
+    parseInt(process.env.DOMAIN_PREP_DNS_CONCURRENCY || '80', 10)
 );
 
 /** Second, gentler pass for domains the first pass could not classify. */

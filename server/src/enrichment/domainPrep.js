@@ -11,7 +11,6 @@ import { contextToJob } from './context.js';
 import { assertJobActive, updateJobStage, setJobActivity } from './persist.js';
 import { isShoppingAuditJob } from '../services/shoppingAudit/index.js';
 import { createDebouncedAsync } from '../lib/singleFlight.js';
-import { env } from '../config/env.js';
 import {
     DNS_CHECK_CONCURRENCY,
     DNS_RECHECK_CONCURRENCY,
@@ -20,12 +19,6 @@ import {
 } from './domainPrepConfig.js';
 import { createDnsResultWriter } from './dnsResultWriter.js';
 import { checkDomainDns } from './dnsCheck.js';
-
-if (env.PGPOOL_MAX <= 10 && DNS_CHECK_CONCURRENCY > 50) {
-    console.warn(
-        `[domainPrep] PGPOOL_MAX=${env.PGPOOL_MAX} is low for workflow DNS at concurrency ${DNS_CHECK_CONCURRENCY} — set PGPOOL_MAX=10+ in env`
-    );
-}
 
 const PLACEHOLDER_CONTACT_MAX_DOMAINS = Math.max(
     0,
