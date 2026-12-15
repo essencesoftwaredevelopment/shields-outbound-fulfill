@@ -2369,6 +2369,12 @@ body {
   transform: translateY(12px) scale(0.98);
   opacity: 0;
   animation: modalEnter 220ms ease-out forwards;
+  /* Never taller than the viewport: a tall modal scrolls inside itself
+     instead of running off the top and bottom of the screen. */
+  max-height: calc(100vh - 4rem);
+  max-height: calc(100dvh - 4rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .modal--vault {
@@ -2687,6 +2693,9 @@ body {
   box-shadow: var(--app-shadow-modal);
   color: var(--app-text);
   outline: none;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
 }
 
 .confirm-dialog__title {

@@ -329,6 +329,7 @@ export default function ClientsPage() {
                                 right: 12,
                                 top: 12,
                                 bottom: 12,
+                                maxHeight: "none",
                                 overflow: "auto",
                                 zIndex: 50
                             }}
