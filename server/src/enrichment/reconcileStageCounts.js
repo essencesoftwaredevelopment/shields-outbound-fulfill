@@ -309,7 +309,7 @@ function buildStagesFromStats(row, stats, ctx, { finalize = false } = {}) {
     return stages;
 }
 
-async function countStatsForJob(ctx, runStartedAt = null) {
+async function countStatsForJob(ctx, runStartedAt = null, { domainPrepOnly = false } = {}) {
     const options = ctx.options || {};
     return countJobStageStats(ctx.agencyId, ctx.clientId, ctx.jobId, {
         skipFounderFinder: options.skipFounderFinder,
@@ -325,7 +325,8 @@ async function countStatsForJob(ctx, runStartedAt = null) {
         // Scope email/verify/personalization counts to this run (jobs.created_at),
         // matching the queue eligibility boundary, so reprocess runs don't show
         // prior-run completions as this run's progress.
-        runStartedAt
+        runStartedAt,
+        domainPrepOnly
     });
 }
 
@@ -393,11 +394,11 @@ async function loadJobCreatedAt(jobId, agencyId) {
  *
  * @param {import('./context.js').EnrichmentContext | { jobId: string, agencyId: string, clientId?: string, options?: object, stages?: object }} ctx
  */
-export async function reconcileJobStagesLive(ctx) {
+export async function reconcileJobStagesLive(ctx, { domainPrepOnly = false } = {}) {
     const createdAt = await loadJobCreatedAt(ctx.jobId, ctx.agencyId);
     if (!createdAt) return {};
 
-    const stats = await countStatsForJob(ctx, createdAt);
+    const stats = await countStatsForJob(ctx, createdAt, { domainPrepOnly });
 
     let stages = {};
     await updateJobStagesLocked(ctx.jobId, ctx.agencyId, async (row) => {

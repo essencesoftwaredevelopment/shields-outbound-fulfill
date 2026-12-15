@@ -7,6 +7,7 @@ import {
   DEFAULT_SHOPPING_AUDIT_BATCH_SIZE,
   DEFAULT_WAVE_CONCURRENCY,
   resolveBatchSize,
+  resolveReconcileEvery,
   resolveWaveConcurrency,
 } from '../batchPlan.ts';
 
@@ -118,6 +119,17 @@ describe('resolveWaveConcurrency', () => {
       resolveWaveConcurrency({ waveConcurrency: -1 }),
       DEFAULT_WAVE_CONCURRENCY
     );
+  });
+});
+
+describe('resolveReconcileEvery', () => {
+  it('stays once per wave until the job is large', () => {
+    assert.equal(resolveReconcileEvery(55, 5), 5);
+    assert.equal(resolveReconcileEvery(100, 5), 5);
+  });
+
+  it('refreshes about 20 times at 100,000 domains', () => {
+    assert.equal(resolveReconcileEvery(1000, 5), 50);
   });
 });
 

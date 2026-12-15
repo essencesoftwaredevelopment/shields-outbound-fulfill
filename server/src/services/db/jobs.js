@@ -202,8 +202,17 @@ export const JOB_DOMAIN_INSERT_CHUNK = 2000;
 
 const DOMAIN_STATUS_BATCH = 500;
 
-export async function bulkInsertJobDomains(jobId, agencyId, domainEntries) {
+/**
+ * Insert a job's domains. Everything domain prep can know at upload is written
+ * here, so prep does not rewrite every row again:
+ *  - `columnMapping`: the upload column rules (`_enrichment` cohort flags) are
+ *    stamped on raw_row. Leave it out and prep stamps them later.
+ *  - `dnsSkipped`: the DNS check is off for this job, so the DNS cell is
+ *    written as 'skipped' now.
+ */
+export async function bulkInsertJobDomains(jobId, agencyId, domainEntries, { columnMapping = null, dnsSkipped = false } = {}) {
     if (!domainEntries.length) return 0;
+    const dnsStatus = dnsSkipped ? 'skipped' : null;
     const client = await pool.connect();
     let inserted = 0;
     try {
@@ -217,14 +226,16 @@ export async function bulkInsertJobDomains(jobId, agencyId, domainEntries) {
                 const entry = chunk[j];
                 domains[j] = entry.domain;
                 sortOrders[j] = String(i + j);
-                rawRows[j] = entry.raw ? JSON.stringify(entry.raw) : '{}';
+                const raw = columnMapping ? mergeEnrichmentIntoRawRow(entry.raw || {}, columnMapping) : entry.raw;
+                rawRows[j] = raw ? JSON.stringify(raw) : '{}';
             }
             await client.query(
-                `INSERT INTO job_domains (job_id, agency_id, domain_normalized, status, sort_order, raw_row)
-                 SELECT $1, $2, d.domain, 'pending', d.sort_order::integer, d.raw_row::jsonb
+                `INSERT INTO job_domains (job_id, agency_id, domain_normalized, status, sort_order, raw_row, dns_status, dns_checked_at)
+                 SELECT $1, $2, d.domain, 'pending', d.sort_order::integer, d.raw_row::jsonb,
+                        $6::text, CASE WHEN $6::text IS NULL THEN NULL ELSE NOW() END
                  FROM unnest($3::text[], $4::text[], $5::text[]) AS d(domain, sort_order, raw_row)
                  ON CONFLICT (job_id, domain_normalized) DO NOTHING`,
-                [jobId, agencyId, domains, sortOrders, rawRows]
+                [jobId, agencyId, domains, sortOrders, rawRows, dnsStatus]
             );
             inserted += chunk.length;
         }
@@ -583,11 +594,18 @@ export async function updateJobControl(jobId, { paused, cancelled }) {
 const COHORT_ENRICH_CHUNK = 500;
 
 /**
- * Stamp _enrichment cohort flags on every job_domains.raw_row from CSV + column mapping.
+ * Stamp _enrichment cohort flags on job_domains.raw_row from CSV + column mapping.
+ * Rows stamped at upload (bulkInsertJobDomains with a columnMapping) are left
+ * alone: the flags depend only on the row and the job's mapping, and neither
+ * changes after upload. Only jobs uploaded before that existed have work here.
+ *
+ * @returns {Promise<number>} rows stamped by this call
  */
 export async function enrichJobDomainCohortFlags(jobId, columnMapping = {}, onProgress) {
     const result = await pool.query(
-        `SELECT domain_normalized, raw_row FROM job_domains WHERE job_id = $1`,
+        `SELECT domain_normalized, raw_row FROM job_domains
+          WHERE job_id = $1
+            AND raw_row->'_enrichment'->'inEmailCohort' IS NULL`,
         [jobId]
     );
     const rows = result.rows;
@@ -761,6 +779,22 @@ export async function jobHasRemainingPipelineWork({
     }
     return false;
 }
+
+/** Email-discovery row predicate. Same clauses as EMAIL_DISCOVERY_COHORT_SQL. */
+const EMAIL_COHORT_FILTER = `
+    c.full_name IS NOT NULL AND BTRIM(c.full_name) <> ''
+    AND LOWER(BTRIM(c.full_name)) <> 'not found'
+    AND COALESCE(jd.raw_row->'_enrichment'->>'inFounderCohort', 'true') = 'true'
+    AND COALESCE(jd.raw_row->'_enrichment'->>'founderExcluded', 'false') <> 'true'
+    AND COALESCE(jd.raw_row->'_enrichment'->>'inEmailCohort', 'true') = 'true'`;
+
+/** Verification and personalization share this predicate. */
+const VERIFY_COHORT_FILTER = `
+    c.email IS NOT NULL AND BTRIM(c.email) <> ''
+    AND LOWER(BTRIM(COALESCE(c.full_name, ''))) <> 'not found'
+    AND COALESCE(jd.raw_row->'_enrichment'->>'founderExcluded', 'false') <> 'true'
+    AND COALESCE(jd.raw_row->'_enrichment'->>'inEmailCohort', 'true') = 'true'
+    AND jd.status <> 'skipped'`;
 
 /** Shared cohort for email discovery (scoped by this job's domains, not contacts.job_id). */
 const EMAIL_DISCOVERY_COHORT_SQL = `
@@ -1044,11 +1078,34 @@ export async function countJobStageStats(agencyId, clientId, jobId, options = {}
         // don't show prior-run emails/verifications/personalizations as this run's work.
         // Null = legacy behaviour (count any completion). See getEmailQueue/getVerifyQueue
         // which already scope eligibility by the same boundary (jobs.created_at).
-        runStartedAt = null
+        runStartedAt = null,
+        // End of domain prep: no batch has run, so the contact counts are zero.
+        // Skip them — they are the multi-second scans.
+        domainPrepOnly = false
     } = options;
 
     const domainCounts = await countJobDomainsByStatus(jobId);
     const domainTotal = domainCounts.pending + domainCounts.processing + domainCounts.done + domainCounts.skipped;
+    const processable = domainCounts.pending + domainCounts.processing + domainCounts.done;
+
+    if (domainPrepOnly) {
+        return {
+            domainPrep: {
+                checked: domainCheckSkipped ? 0 : domainTotal,
+                processable,
+                skipped: domainCounts.skipped,
+                domainCheckSkipped: !!domainCheckSkipped
+            },
+            founders: { processed: 0, excluded: 0, found: 0, skipped: !!skipFounderFinder },
+            emailDiscovery: { processed: 0, found: 0, notFound: 0, errors: 0, skipped: !!skipEmailFinder },
+            verification: {
+                verified: 0, valid: 0, invalid: 0, unknown: 0, validRisky: 0,
+                skipped: !!skipVerification,
+                imported: !!(skipVerification && csvEmailStatus)
+            },
+            personalization: { processed: 0, personalized: 0, skipped: !personalizeFirstLine }
+        };
+    }
 
     const foundersResult = await pool.query(
         `SELECT
@@ -1080,115 +1137,109 @@ export async function countJobStageStats(agencyId, clientId, jobId, options = {}
         [agencyId, clientId, jobId]
     );
 
-    const emailSql = skipEmailFinder
-        ? `SELECT
-            COUNT(DISTINCT c.id)::int AS processed,
+    // One pass over contacts → companies → job_domains. FILTER keeps each
+    // stage's old predicate, so the numbers match the three queries this replaced.
+    const contactResult = await pool.query(
+        `SELECT
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email IS NOT NULL AND BTRIM(c.email) <> ''
-            )::int AS found,
-            0::int AS not_found,
-            0::int AS errors
-           ${EMAIL_DISCOVERY_COHORT_SQL}`
-        : `SELECT
-            COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_find_completed_at IS NOT NULL
+                WHERE ${EMAIL_COHORT_FILTER}
+                  AND c.email_find_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_find_completed_at >= $4::timestamptz)
-            )::int AS processed,
+            )::int AS email_processed,
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_find_completed_at IS NOT NULL
+                WHERE ${EMAIL_COHORT_FILTER}
+                  AND c.email_find_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_find_completed_at >= $4::timestamptz)
                   AND c.email IS NOT NULL AND BTRIM(c.email) <> ''
-            )::int AS found,
+            )::int AS email_found,
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_find_completed_at IS NOT NULL
+                WHERE ${EMAIL_COHORT_FILTER}
+                  AND c.email_find_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_find_completed_at >= $4::timestamptz)
                   AND (c.email IS NULL OR BTRIM(c.email) = '')
-            )::int AS not_found,
-            0::int AS errors
-           ${EMAIL_DISCOVERY_COHORT_SQL}`;
-
-    const emailResult = await pool.query(
-        emailSql,
-        skipEmailFinder ? [agencyId, clientId, jobId] : [agencyId, clientId, jobId, runStartedAt]
-    );
-
-    const countVerification = !skipVerification || csvEmailStatus;
-    const verificationSql = !countVerification
-        ? `SELECT 0::int AS verified, 0::int AS valid, 0::int AS invalid, 0::int AS unknown, 0::int AS valid_risky`
-        : `SELECT
+            )::int AS email_not_found,
+            COUNT(DISTINCT c.id) FILTER (WHERE ${EMAIL_COHORT_FILTER})::int AS email_cohort,
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_verify_completed_at IS NOT NULL
+                WHERE ${EMAIL_COHORT_FILTER}
+                  AND c.email IS NOT NULL AND BTRIM(c.email) <> ''
+            )::int AS email_cohort_found,
+            COUNT(DISTINCT c.id) FILTER (
+                WHERE ${VERIFY_COHORT_FILTER}
+                  AND c.email_verify_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_verify_completed_at >= $4::timestamptz)
             )::int AS verified,
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_verify_completed_at IS NOT NULL
+                WHERE ${VERIFY_COHORT_FILTER}
+                  AND c.email_verify_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_verify_completed_at >= $4::timestamptz)
                   AND LOWER(TRIM(COALESCE(c.email_status, ''))) = 'valid'
             )::int AS valid,
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_verify_completed_at IS NOT NULL
+                WHERE ${VERIFY_COHORT_FILTER}
+                  AND c.email_verify_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_verify_completed_at >= $4::timestamptz)
                   AND LOWER(TRIM(COALESCE(c.email_status, ''))) = 'invalid'
             )::int AS invalid,
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_verify_completed_at IS NOT NULL
+                WHERE ${VERIFY_COHORT_FILTER}
+                  AND c.email_verify_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_verify_completed_at >= $4::timestamptz)
                   AND LOWER(TRIM(COALESCE(c.email_status, ''))) = 'unknown'
             )::int AS unknown,
             COUNT(DISTINCT c.id) FILTER (
-                WHERE c.email_verify_completed_at IS NOT NULL
+                WHERE ${VERIFY_COHORT_FILTER}
+                  AND c.email_verify_completed_at IS NOT NULL
                   AND ($4::timestamptz IS NULL OR c.email_verify_completed_at >= $4::timestamptz)
                   AND LOWER(TRIM(COALESCE(c.email_status, ''))) IN ('valid-risky', 'risky')
-            )::int AS valid_risky
-           FROM contacts c
-           JOIN companies co ON co.id = c.company_id AND co.agency_id = $1
-           JOIN job_domains jd ON jd.job_id = $3 AND jd.domain_normalized = co.domain_normalized
-           WHERE c.agency_id = $1 AND c.client_id = $2
-             AND c.role_type = 'founder'
-             AND c.email IS NOT NULL AND BTRIM(c.email) <> ''
-             AND LOWER(BTRIM(COALESCE(c.full_name, ''))) <> 'not found'
-             ${COHORT_ELIGIBLE_SQL}
-             ${skippedJobDomainSql()}`;
+            )::int AS valid_risky,
+            COUNT(DISTINCT c.id) FILTER (
+                WHERE ${VERIFY_COHORT_FILTER}
+                  AND c.personalization_completed_at IS NOT NULL
+                  AND ($4::timestamptz IS NULL OR c.personalization_completed_at >= $4::timestamptz)
+                  AND c.personalization_first_line IS NOT NULL
+                  AND BTRIM(c.personalization_first_line) <> ''
+            )::int AS personalization_processed,
+            COUNT(DISTINCT c.id) FILTER (
+                WHERE ${VERIFY_COHORT_FILTER}
+                  AND c.personalization_completed_at IS NOT NULL
+                  AND ($4::timestamptz IS NULL OR c.personalization_completed_at >= $4::timestamptz)
+                  AND c.personalization_first_line IS NOT NULL
+                  AND BTRIM(c.personalization_first_line) <> ''
+                  AND c.personalization_first_line NOT IN ('[Generation failed]', 'invalid')
+            )::int AS personalized
+         FROM contacts c
+         JOIN companies co ON co.id = c.company_id AND co.agency_id = $1
+         JOIN job_domains jd ON jd.job_id = $3 AND jd.domain_normalized = co.domain_normalized
+         WHERE c.agency_id = $1 AND c.client_id = $2
+           AND c.role_type = 'founder'`,
+        [agencyId, clientId, jobId, runStartedAt]
+    );
 
-    const verificationResult = !countVerification
-        ? { rows: [{ verified: 0, valid: 0, invalid: 0, unknown: 0, valid_risky: 0 }] }
-        : await pool.query(verificationSql, [agencyId, clientId, jobId, runStartedAt]);
-
-    const personalizationResult = !personalizeFirstLine
-        ? { rows: [{ processed: 0, personalized: 0 }] }
-        : await pool.query(
-            `SELECT
-                COUNT(DISTINCT c.id) FILTER (
-                    WHERE c.personalization_completed_at IS NOT NULL
-                      AND ($4::timestamptz IS NULL OR c.personalization_completed_at >= $4::timestamptz)
-                      AND c.personalization_first_line IS NOT NULL
-                      AND BTRIM(c.personalization_first_line) <> ''
-                )::int AS processed,
-                COUNT(DISTINCT c.id) FILTER (
-                    WHERE c.personalization_completed_at IS NOT NULL
-                      AND ($4::timestamptz IS NULL OR c.personalization_completed_at >= $4::timestamptz)
-                      AND c.personalization_first_line IS NOT NULL
-                      AND BTRIM(c.personalization_first_line) <> ''
-                      AND c.personalization_first_line NOT IN ('[Generation failed]', 'invalid')
-                )::int AS personalized
-             FROM contacts c
-             JOIN companies co ON co.id = c.company_id AND co.agency_id = $1
-             JOIN job_domains jd ON jd.job_id = $3 AND jd.domain_normalized = co.domain_normalized
-             WHERE c.agency_id = $1 AND c.client_id = $2
-               AND c.role_type = 'founder'
-               AND c.email IS NOT NULL AND BTRIM(c.email) <> ''
-               AND LOWER(BTRIM(COALESCE(c.full_name, ''))) <> 'not found'
-               ${COHORT_ELIGIBLE_SQL}
-               ${skippedJobDomainSql()}`,
-            [agencyId, clientId, jobId, runStartedAt]
-        );
-
+    const contactRow = contactResult.rows[0] || {};
+    const countVerification = !skipVerification || csvEmailStatus;
     const foundersRow = foundersResult.rows[0] || {};
-    const emailRow = emailResult.rows[0] || {};
-    const verifyRow = verificationResult.rows[0] || {};
-    const personalizeRow = personalizationResult.rows[0] || {};
-
-    const processable = domainCounts.pending + domainCounts.processing + domainCounts.done;
+    const emailRow = skipEmailFinder
+        ? {
+            processed: contactRow.email_cohort,
+            found: contactRow.email_cohort_found,
+            not_found: 0,
+            errors: 0
+        }
+        : {
+            processed: contactRow.email_processed,
+            found: contactRow.email_found,
+            not_found: contactRow.email_not_found,
+            errors: 0
+        };
+    const verifyRow = countVerification
+        ? contactRow
+        : { verified: 0, valid: 0, invalid: 0, unknown: 0, valid_risky: 0 };
+    const personalizeRow = personalizeFirstLine
+        ? {
+            processed: contactRow.personalization_processed,
+            personalized: contactRow.personalized
+        }
+        : { processed: 0, personalized: 0 };
 
     return {
         domainPrep: {

@@ -431,7 +431,12 @@ async function createJobRecord(fileBuffer, originalName, apiKeys, uid, clientId,
     let bulkInsertMs = 0;
     if (domainEntries.length) {
         const bulkStart = Date.now();
-        await bulkInsertJobDomains(id, uid, domainEntries);
+        // Column rules and a switched-off DNS check are written with the rows,
+        // so domain prep has nothing to rewrite (see bulkInsertJobDomains).
+        await bulkInsertJobDomains(id, uid, domainEntries, {
+            columnMapping: jobOptions.columnMapping,
+            dnsSkipped: jobOptions.skipDomainCheck
+        });
         bulkInsertMs = Date.now() - bulkStart;
     }
 

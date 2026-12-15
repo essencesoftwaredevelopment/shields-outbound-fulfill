@@ -68,6 +68,18 @@ export function resolveWaveConcurrency(options?: JobOptions): number {
   return DEFAULT_WAVE_CONCURRENCY;
 }
 
+/**
+ * Batch completions between stage-count refreshes. Each refresh scans every
+ * domain, so once-per-wave (~200 scans at 100,000 domains) blows the step
+ * budget. Small jobs stay once per wave; larger jobs refresh about 20 times.
+ */
+export function resolveReconcileEvery(batchCount: number, windowSize: number): number {
+  const window = Math.max(1, Math.floor(windowSize) || 1);
+  const batches = Math.max(0, Math.floor(Number(batchCount)) || 0);
+  if (batches <= window) return window;
+  return Math.max(window, Math.ceil(batches / 20));
+}
+
 export function chunkDomains(
   domains: string[],
   batchSize: number

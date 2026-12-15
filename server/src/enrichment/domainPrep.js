@@ -20,6 +20,7 @@ import {
     DNS_RECHECK_BUDGET_MS,
     shouldUpsertInitialDomains
 } from './domainPrepConfig.js';
+import { createDnsResultWriter } from './dnsResultWriter.js';
 
 if (env.PGPOOL_MAX <= 10 && DNS_CHECK_CONCURRENCY > 50) {
     console.warn(
@@ -96,9 +97,7 @@ function tallyCodes(results) {
     return tally;
 }
 
-const DNS_STATUS_FLUSH_SIZE = 100;
-
-/** Persist per-domain DNS cells so mid-run crashes leave a recoverable spreadsheet. */
+/** Write per-domain DNS cells. Dead domains are skipped in the same statement. */
 async function flushDnsStatusBatch(jobId, buckets) {
     const entries = Object.entries(buckets).filter(([, domains]) => domains.length);
     for (const [status, domains] of entries) {
@@ -142,6 +141,27 @@ async function markDnsSkippedForJob(jobId) {
     );
 }
 
+/** DNS tallies for the whole job, read back so a resumed check reports every domain. */
+async function readDnsStats(jobId) {
+    const counts = await countJobDomainsByStatus(jobId);
+    const { rows } = await pool.query(
+        `SELECT
+            COUNT(*) FILTER (WHERE dns_status IS NOT NULL)::int AS checked,
+            COUNT(*) FILTER (WHERE dns_status = 'live')::int AS live,
+            COUNT(*) FILTER (WHERE dns_status = 'dead')::int AS dead,
+            COUNT(*) FILTER (WHERE dns_status = 'unknown')::int AS unknown
+         FROM job_domains WHERE job_id = $1`,
+        [jobId]
+    );
+    return {
+        checked: Number(rows[0]?.checked ?? 0),
+        live: Number(rows[0]?.live ?? 0),
+        dead: Number(rows[0]?.dead ?? 0),
+        unknown: Number(rows[0]?.unknown ?? 0),
+        processable: counts.pending || 0
+    };
+}
+
 async function dnsFilterDomains(jobId, agencyId, onProgress) {
     const pending = await listPendingJobDomains(jobId);
     // Resume: only domains that still lack a DNS cell.
@@ -149,25 +169,7 @@ async function dnsFilterDomains(jobId, agencyId, onProgress) {
         .filter((r) => !r.dns_status)
         .map((r) => r.domain_normalized)
         .filter(Boolean);
-    if (!uniqueDomains.length) {
-        const counts = await countJobDomainsByStatus(jobId);
-        const { rows } = await pool.query(
-            `SELECT
-                COUNT(*) FILTER (WHERE dns_status IS NOT NULL)::int AS checked,
-                COUNT(*) FILTER (WHERE dns_status = 'live')::int AS live,
-                COUNT(*) FILTER (WHERE dns_status = 'dead')::int AS dead,
-                COUNT(*) FILTER (WHERE dns_status = 'unknown')::int AS unknown
-             FROM job_domains WHERE job_id = $1`,
-            [jobId]
-        );
-        return {
-            checked: Number(rows[0]?.checked ?? 0),
-            live: Number(rows[0]?.live ?? 0),
-            dead: Number(rows[0]?.dead ?? 0),
-            unknown: Number(rows[0]?.unknown ?? 0),
-            processable: counts.pending || 0
-        };
-    }
+    if (!uniqueDomains.length) return readDnsStats(jobId);
 
     // DNS is network-bound; DB checks must not run inside the concurrent worker loop
     // (PGPOOL_MAX is often small in dev:app workflow — concurrent getJobById exhausts the pool).
@@ -187,32 +189,35 @@ async function dnsFilterDomains(jobId, agencyId, onProgress) {
         }, 750)
         : null;
 
+    const writer = createDnsResultWriter((batch) => flushDnsStatusBatch(jobId, batch));
+
+    // First pass. Live and dead are final and written as they arrive. An
+    // `unknown` is held back for the second opinion below; if the step dies
+    // first it has no DNS cell yet, so the retry checks it again.
     let completed = 0;
-    const checks = await mapWithConcurrency(
+    const firstUnknown = [];
+    await mapWithConcurrency(
         uniqueDomains,
         DNS_CHECK_CONCURRENCY,
         async (domain) => {
             const result = await checkDomainDns(domain);
+            if (result.status === 'unknown') firstUnknown.push(result);
+            else await writer.add(result);
             completed += 1;
             if (flushProgress) {
                 void flushProgress(completed, uniqueDomains.length);
             }
-            return result;
         }
     );
 
-    const firstUnknown = checks.filter((r) => r?.status === 'unknown' && r.domain);
     if (firstUnknown.length) {
         // Time-boxed: past the budget, the rest keep `unknown` (still processed).
         const deadline = Date.now() + DNS_RECHECK_BUDGET_MS;
-        const rechecked = await mapWithConcurrency(firstUnknown, DNS_RECHECK_CONCURRENCY, (r) => (
-            Date.now() < deadline ? recheckDomainDns(r.domain) : Promise.resolve(r)
-        ));
-        const byDomain = new Map(rechecked.filter((r) => r?.domain).map((r) => [r.domain, r]));
-        for (let i = 0; i < checks.length; i += 1) {
-            const next = checks[i]?.domain ? byDomain.get(checks[i].domain) : null;
-            if (next) checks[i] = next;
-        }
+        const rechecked = await mapWithConcurrency(firstUnknown, DNS_RECHECK_CONCURRENCY, async (r) => {
+            const result = Date.now() < deadline ? await recheckDomainDns(r.domain) : r;
+            await writer.add(result);
+            return result;
+        });
         const stillUnknown = rechecked.filter((r) => r?.status === 'unknown');
         console.log(
             `[domainPrep] job ${jobId}: rechecked ${firstUnknown.length} unknown domain(s); `
@@ -220,39 +225,13 @@ async function dnsFilterDomains(jobId, agencyId, onProgress) {
             + (stillUnknown.length ? `, ${stillUnknown.length} still unknown ${JSON.stringify(tallyCodes(stillUnknown))}` : '')
         );
     }
-
-    // Write spreadsheet cells in chunks (live/dead/unknown), not only dead→skipped.
-    const buckets = { live: [], dead: [], unknown: [] };
-    let live = 0;
-    let dead = 0;
-    let unknown = 0;
-    for (const result of checks) {
-        const status = result?.status || 'unknown';
-        const domain = result?.domain;
-        if (!domain) continue;
-        if (status === 'live') live += 1;
-        else if (status === 'dead') dead += 1;
-        else unknown += 1;
-        if (buckets[status]) buckets[status].push(domain);
-        const pendingCount = buckets.live.length + buckets.dead.length + buckets.unknown.length;
-        if (pendingCount >= DNS_STATUS_FLUSH_SIZE) {
-            await flushDnsStatusBatch(jobId, buckets);
-        }
-    }
-    await flushDnsStatusBatch(jobId, buckets);
+    await writer.close();
 
     if (flushProgress) {
         await flushProgress(uniqueDomains.length, uniqueDomains.length);
     }
 
-    const counts = await countJobDomainsByStatus(jobId);
-    return {
-        checked: uniqueDomains.length,
-        live,
-        dead,
-        unknown,
-        processable: counts.pending || 0
-    };
+    return readDnsStats(jobId);
 }
 
 async function upsertInitialDomains(ctx) {
@@ -304,6 +283,15 @@ export async function runDomainPrep(ctx) {
         ? Number(ctx.auditFeatures?.reauditMonths ?? 4)
         : null;
 
+    // Seconds per phase, logged once at the end: the only record of where a
+    // slow domain prep spent its time.
+    const phaseMs = {};
+    let phaseStart = Date.now();
+    const endPhase = (name) => {
+        phaseMs[name] = Date.now() - phaseStart;
+        phaseStart = Date.now();
+    };
+
     const dedupeResult = await filterJobDomainsForDedupe({
         agencyId: ctx.agencyId,
         clientId: ctx.clientId,
@@ -311,6 +299,8 @@ export async function runDomainPrep(ctx) {
         dedupeStrategy: ctx.options.dedupeStrategy || 'skip',
         reauditMonths
     });
+
+    endPhase('dedupe');
 
     const domainCheckSkipped = ctx.options.skipDomainCheck === true;
     const dnsCandidateCount = dedupeResult.stats.new || pendingBefore.length;
@@ -340,10 +330,10 @@ export async function runDomainPrep(ctx) {
                 await updateJobStage(ctx.jobId, ctx.agencyId, 'domainPrep', {
                     progress: { stage: 'domainPrep', processed, total }
                 });
-                const { scheduleStageReconcile } = await import('./stageReconcileScheduler.js');
-                scheduleStageReconcile(ctx.jobId, ctx.agencyId);
             }
         });
+
+    endPhase('dns');
 
     const dedupeStats = {
         skipped: dedupeResult.stats.skipped,
@@ -368,6 +358,8 @@ export async function runDomainPrep(ctx) {
         );
     }
 
+    endPhase('companies');
+
     const cohortTotal = dnsStats.processable || pendingBefore.length;
     if (cohortTotal > 0) {
         await enrichJobDomainCohortFlags(ctx.jobId, ctx.options.columnMapping || {}, async ({ processed, total }) => {
@@ -381,6 +373,8 @@ export async function runDomainPrep(ctx) {
             }
         });
     }
+
+    endPhase('columnRules');
 
     const summary = {
         processable: dnsStats.processable,
@@ -396,8 +390,16 @@ export async function runDomainPrep(ctx) {
         [ctx.jobId, ctx.agencyId, JSON.stringify(dedupeStats)]
     );
 
-    const { runStageReconcile } = await import('./stageReconcileScheduler.js');
-    await runStageReconcile(ctx.jobId, ctx.agencyId);
+    // Contact counts are zero until a batch runs. A full refresh here is what
+    // left the card on "Applying upload column rules…".
+    await setJobActivity(ctx.jobId, ctx.agencyId, 'Updating stage counts…');
+    const { reconcileJobStagesLive } = await import('./reconcileStageCounts.js');
+    await reconcileJobStagesLive(ctx, { domainPrepOnly: true });
+    endPhase('reconcile');
+    console.log(
+        `[domainPrep] job ${ctx.jobId}: ${dedupeResult.stats.total} domains, phases `
+        + Object.entries(phaseMs).map(([name, ms]) => `${name} ${(ms / 1000).toFixed(1)}s`).join(', ')
+    );
 
     return summary;
 }

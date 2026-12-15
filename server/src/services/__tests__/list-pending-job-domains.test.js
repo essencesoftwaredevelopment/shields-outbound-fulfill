@@ -36,4 +36,23 @@ describe('listPendingJobDomains (large upload contract)', () => {
         assert.match(insertFn, /await client\.query\('BEGIN'\)/);
         assert.doesNotMatch(insertFn, /VALUES \$\{values\.join/);
     });
+
+    it('writes the column rules and a switched-off DNS check with the rows at upload', () => {
+        const source = readFileSync(jobsModulePath, 'utf8');
+        const insertFn = source.slice(
+            source.indexOf('export async function bulkInsertJobDomains'),
+            source.indexOf('export async function markJobDomainsSkipped')
+        );
+        assert.match(insertFn, /mergeEnrichmentIntoRawRow\(entry\.raw \|\| \{\}, columnMapping\)/);
+        assert.match(insertFn, /dns_status, dns_checked_at\)/);
+    });
+
+    it('domain prep only stamps rows the upload did not', () => {
+        const source = readFileSync(jobsModulePath, 'utf8');
+        const stampFn = source.slice(
+            source.indexOf('export async function enrichJobDomainCohortFlags'),
+            source.indexOf('export async function markJobDomainFounderExcluded')
+        );
+        assert.match(stampFn, /raw_row->'_enrichment'->'inEmailCohort' IS NULL/);
+    });
 });

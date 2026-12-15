@@ -53,6 +53,21 @@ describe('deriveStageStatus', () => {
         );
     });
 
+    it('marks domain prep completed from domain counts alone', () => {
+        const stats = {
+            ...baseStats,
+            founders: { processed: 0, excluded: 0, found: 0, skipped: false },
+            emailDiscovery: { processed: 0, found: 0, notFound: 0, errors: 0, skipped: false },
+            verification: { verified: 0, valid: 0, invalid: 0, unknown: 0, validRisky: 0, skipped: false },
+            personalization: { processed: 0, personalized: 0, skipped: true }
+        };
+        const d = resolveStageDenominators(stats, {});
+        assert.equal(
+            deriveStageStatus('domainPrep', stats, d, { jobRunning: true }),
+            'completed'
+        );
+    });
+
     it('treats skipped email import as completed when counts present', () => {
         const stats = {
             ...baseStats,

@@ -30,6 +30,7 @@ import type { MetaAdsMode, ParentWorkflowInput } from '@/lib/enrichment/types';
 import {
   buildBatchLists,
   resolveBatchSize,
+  resolveReconcileEvery,
   resolveWaveConcurrency,
 } from '@/lib/enrichment/batchPlan';
 import type {
@@ -75,6 +76,10 @@ export async function enrichmentParentWorkflow(input: ParentWorkflowInput) {
       // reporting to a released hook of an already-ended parent run.
       let spawnFailure: unknown = null;
       let completionsSinceReconcile = 0;
+      const reconcileEvery = resolveReconcileEvery(
+        plan.batches.length,
+        state.windowSize
+      );
 
       const childInput = (batchIndex: number): ChildRunInput => {
         const batch = plan.batches[batchIndex];
@@ -121,9 +126,10 @@ export async function enrichmentParentWorkflow(input: ParentWorkflowInput) {
           }
 
           // Progress reconcile is best-effort: a stale UI must never fail the
-          // job. Same average cadence as the old once-per-wave reconcile.
+          // job. Once per wave on small jobs; less often once a full scan of
+          // every domain would dominate the step (see resolveReconcileEvery).
           completionsSinceReconcile += 1;
-          if (completionsSinceReconcile >= state.windowSize) {
+          if (completionsSinceReconcile >= reconcileEvery) {
             completionsSinceReconcile = 0;
             try {
               await reconcileStagesStep(input);
