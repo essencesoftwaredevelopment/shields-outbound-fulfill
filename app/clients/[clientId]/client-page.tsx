@@ -13371,7 +13371,7 @@ export default function ClientPage() {
                         setEnrichSource('csv');
                     }}
                 >
-                    <div className="modal" onClick={(event) => event.stopPropagation()} style={{ maxWidth: '720px' }}>
+                    <div className="modal" onClick={(event) => event.stopPropagation()} style={{ maxWidth: '720px', display: 'flex', flexDirection: 'column' }}>
                         <div className="modal__header">
                             <div>
                                 <p className="eyebrow eyebrow--muted">
@@ -13396,7 +13396,7 @@ export default function ClientPage() {
                             </div>
                         </div>
 
-                        <div className="modal__body">
+                        <div className="modal__body" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
                             {/* Step Progress Indicator */}
                             <div style={{
                                 display: 'flex',
@@ -14435,8 +14435,10 @@ export default function ClientPage() {
                                 </div>
                             )}
 
-                            {/* Navigation Buttons */}
-                            <div className="modal__actions" style={{ marginTop: '1.5rem', flexDirection: 'column', alignItems: 'stretch' }}>
+                        </div>
+
+                            {/* Navigation Buttons: outside the scrolling body so they stay pinned */}
+                            <div className="modal__actions" style={{ marginTop: 0, paddingTop: '1rem', borderTop: '1px solid var(--app-border-subtle)', flexShrink: 0, flexDirection: 'column', alignItems: 'stretch' }}>
                                 {uploadError && wizardStep > 1 && (
                                     <p className="form-error" role="alert" style={{ margin: '0 0 0.75rem' }}>
                                         {uploadError}
@@ -14482,7 +14484,6 @@ export default function ClientPage() {
                                 )}
                                 </div>
                             </div>
-                        </div>
                     </div>
                 </div>
             )}
