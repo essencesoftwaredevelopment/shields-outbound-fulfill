@@ -70,8 +70,29 @@ export const RULES = {
     whatsappMaxWords: 100,
     /** "Get in touch" is the main ask: a contact button this early, and this many contact links on the page. */
     contactWithinFirstButtons: 3,
-    contactLinks: 3
+    contactLinks: 3,
+    /** A bare, low-effort store: this many of the six signs in bareStoreSigns. */
+    bareSigns: 5
 };
+
+/**
+ * Signs that almost no work went into a store. Each is common on its own (a
+ * one-product brand, a minimal homepage); a real store rarely shows five. Needs
+ * both the product feed and the homepage, so the list is empty without either.
+ *
+ * @returns {string[]}
+ */
+export function bareStoreSigns({ products = null, home = null }) {
+    if (!products || !home) return [];
+    return [
+        products.sampled <= 3 && `${products.sampled} product${products.sampled === 1 ? '' : 's'}`,
+        products.imagesPerProduct <= 1 && 'one photo or none per product',
+        products.descriptionChars < 150 && 'almost no product description',
+        !home.description && 'no site description',
+        home.social === 0 && 'no social links',
+        home.words < 60 && `${home.words} words on the homepage`
+    ].filter(Boolean);
+}
 
 /**
  * The first rule the store breaks, as a sentence, or null when none applies
@@ -82,7 +103,12 @@ export const RULES = {
  */
 export function ruleVerdict({ products = null, home = null }) {
     if (home?.locked) return 'the storefront is password-locked';
-    if (home?.language && !/^en/.test(home.language)) return `the site is not in English (language "${home.language}")`;
+    // A store that publishes an English version serves it to English-language visitors.
+    if (home?.language && !/^en/.test(home.language) && !home.englishVersion) {
+        return `the site is not in English (language "${home.language}")`;
+    }
+    const bare = bareStoreSigns({ products, home });
+    if (bare.length >= RULES.bareSigns) return `a bare store with almost nothing built (${bare.join(', ')})`;
     const typicalUsd = products?.typical != null && home?.usdPerUnit ? products.typical * home.usdPerUnit : null;
     // Judged on each product's dearest option: too cheap means even that is $5 or less.
     const topUsd = products?.typicalTop != null && home?.usdPerUnit ? products.typicalTop * home.usdPerUnit : null;
@@ -229,6 +255,9 @@ export function productFacts(json) {
         inStock: variants.some((v) => v.available === true),
         types: [...new Set(items.map((p) => squeeze(p.product_type)).filter(Boolean))],
         titles: shown.map((p) => p.title),
+        // How much work went into the listings: photos and description length per product.
+        imagesPerProduct: items.reduce((sum, p) => sum + (Array.isArray(p.images) ? p.images.length : 0), 0) / items.length,
+        descriptionChars: Math.round(items.reduce((sum, p) => sum + squeeze(String(p.body_html || '').replace(/<[^>]+>/g, ' ')).length, 0) / items.length),
         sampled: items.length,
         bulkTitles: items.length - regular.length
     };
@@ -273,6 +302,7 @@ export function shopUsdRate(html) {
 const BULK_TITLE_RE = /\b(wholesale|bulk|pallets?|master case|(case|carton) of \d+|(shipping|foot) container|\d+\s?(pieces|pcs|units)\b)/i;
 const WHOLESALE_RE = /\b(wholesale|b2b|distributors?|trade (account|pricing|program)|bulk orders?|request a quote|get a quote|minimum order)\b/i;
 const SERVICE_RE = /\b(book (a|an|now|online|your)|appointments?|schedule (a|your) (call|demo|consultation)|free consultation|request a demo|our services)\b/i;
+const SOCIAL_RE = /\b(instagram|facebook|tiktok|youtube|pinterest)\.com\/(?!sharer|share|tr\b|plugins|intent)[A-Za-z0-9_.@-]{2,}/gi;
 const CART_RE = /\b(add to (cart|bag|basket)|\/cart\b|checkout)\b/i;
 const PRICE_RE = /[$€£]\s?\d|\d\s?(usd|eur|gbp)\b/i;
 const PRICE_ONLY_RE = /^[^a-z]*\d[\d.,\s]*[^a-z]*$/i;
@@ -344,6 +374,9 @@ export function homepageFacts(html, finalUrl = '') {
     const copy = squeeze(String(home.text || '').replace(/^#+\s*/gm, ''));
     return {
         language: (raw.match(/<html[^>]*\blang\s*=\s*["']?([a-zA-Z]{2,3})/i)?.[1] || '').toLowerCase() || null,
+        // The store publishes an English version (visitors with an English browser get it).
+        englishVersion: /<link[^>]+hreflang\s*=\s*["']en(-[a-zA-Z]+)?["']/i.test(raw),
+        social: new Set((raw.match(SOCIAL_RE) || []).map((u) => u.toLowerCase())).size,
         usdPerUnit: shopUsdRate(raw),
         platform: platformOf(raw),
         locked,
@@ -387,7 +420,7 @@ export function buildSignals({ products = null, home = null, feedEmpty = false }
     if (home) {
         const b = home.buttons;
         lines.push(`Site: ${[
-            `language ${home.language || 'not stated'}`,
+            `language ${home.language || 'not stated'}${home.language && !/^en/.test(home.language) && home.englishVersion ? ', with an English version for English-speaking visitors' : ''}`,
             home.platform ? `built on ${home.platform}` : 'store platform not recognised',
             home.locked ? 'storefront is password-locked' : null,
             `${home.words} words of copy`

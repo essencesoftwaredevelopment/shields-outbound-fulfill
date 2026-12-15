@@ -10,6 +10,7 @@ import {
     buildSignals,
     ruleVerdict,
     shopUsdRate,
+    bareStoreSigns,
     isEmptyFeed,
     signalsFromMarkdown,
     buildQualifyRequest
@@ -25,6 +26,8 @@ const product = (title, price = '24.00', extra = {}) => ({
     vendor: 'Acme Candles',
     product_type: 'Candles',
     variants: [{ price, requires_shipping: true, available: true }],
+    images: [{ src: 'a.jpg' }, { src: 'b.jpg' }, { src: 'c.jpg' }],
+    body_html: `<p>${'Hand-poured soy candle with a cotton wick and a cedar scent. '.repeat(4)}</p>`,
     ...extra
 });
 const feed = (...products) => JSON.stringify({ products });
@@ -183,6 +186,24 @@ describe('store qualification rules', () => {
     it('rejects a store that is not in English', () => {
         assert.match(ruleVerdict({ products: normal, home: home({ lang: 'de' }) }), /not in English \(language "de"\)/);
         assert.equal(ruleVerdict({ products: normal, home: home({ lang: 'en-GB' }) }), null);
+    });
+
+    it('lets a non-English page through when the store publishes an English version', () => {
+        const withEnglish = home({ lang: 'fr', body: `${SHOP_BODY}<link rel="alternate" hreflang="en" href="https://acme.example/en">` });
+        assert.equal(withEnglish.englishVersion, true);
+        assert.equal(ruleVerdict({ products: normal, home: withEnglish }), null);
+        assert.match(buildSignals({ products: normal, home: withEnglish }), /language fr, with an English version/);
+    });
+
+    it('rejects a bare store only when nearly every sign of one is present', () => {
+        const bareProducts = productFacts(feed(product('Vape A', '12.00', { images: [{ src: 'a.jpg' }], body_html: '<p>Great vape.</p>' })));
+        const barePage = homepageFacts('<html lang="en"><body><main><h1>Vapes for you</h1><p>All your favourite flavours in one place, shipped fast to your door every single day.</p><a href="/collections/all">Shop now</a></main></body></html>', 'https://acme.example/');
+        assert.equal(bareStoreSigns({ products: bareProducts, home: barePage }).length, 6);
+        assert.match(ruleVerdict({ products: bareProducts, home: barePage }), /a bare store with almost nothing built \(1 product, /);
+        // One product and a short homepage alone are a normal small brand.
+        assert.ok(bareStoreSigns({ products: productFacts(feed(product('Cedar Candle'))), home: home() }).length < RULES.bareSigns);
+        assert.equal(ruleVerdict({ products: productFacts(feed(product('Cedar Candle'))), home: home() }), null);
+        assert.deepEqual(bareStoreSigns({ products: bareProducts }), []);
     });
 
     it('rejects a typical price of 5 dollars or less, in US dollars', () => {
