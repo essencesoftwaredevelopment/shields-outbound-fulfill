@@ -9925,7 +9925,6 @@ export default function ClientPage() {
                                             <th>Verification</th>
                                             <th>Lead Status</th>
                                             <th>Domain</th>
-                                            <th title="Active Meta ads for the domain, from the last count">Meta Ads</th>
                                             <th>Campaign</th>
                                             <th>Lists</th>
                                         </tr>
@@ -9983,20 +9982,6 @@ export default function ClientPage() {
                                                     })()}
                                                 </td>
                                                 <td>{lead.domain || '—'}</td>
-                                                <td
-                                                    title={lead.metaAds?.checkedAt
-                                                        ? `Counted ${new Date(lead.metaAds.checkedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}${lead.metaAds.error ? ` · last check failed: ${lead.metaAds.error}` : ''}`
-                                                        : lead.metaAds?.error
-                                                            ? `Count failed: ${lead.metaAds.error}`
-                                                            : 'Never counted'}
-                                                    style={{ fontVariantNumeric: 'tabular-nums' }}
-                                                >
-                                                    {lead.metaAds?.activeAds != null
-                                                        ? lead.metaAds.activeAds.toLocaleString()
-                                                        : lead.metaAds?.error
-                                                            ? <span style={{ color: 'var(--app-warn-text)' }}>Failed</span>
-                                                            : '—'}
-                                                </td>
                                                 <td>
                                                     {(() => {
                                                         const names = getCampaignNamesForLead(lead);

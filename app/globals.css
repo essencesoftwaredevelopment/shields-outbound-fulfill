@@ -3094,11 +3094,11 @@ select.lead-activity-chip {
 
 .leads-table--all-leads .leads-table__col-check { width: 44px; }
 .leads-table--all-leads .leads-table__col-name { width: 13%; }
-.leads-table--all-leads .leads-table__col-email { width: 20%; }
+.leads-table--all-leads .leads-table__col-email { width: 16%; }
 .leads-table--all-leads .leads-table__col-status { width: 11%; }
-.leads-table--all-leads .leads-table__col-lead-status { width: 12%; }
+.leads-table--all-leads .leads-table__col-lead-status { width: 9%; }
 .leads-table--all-leads .leads-table__col-domain { width: 12%; }
-.leads-table--all-leads .leads-table__col-campaign { width: 16%; }
+.leads-table--all-leads .leads-table__col-campaign { width: 20%; }
 .leads-table--all-leads .leads-table__col-lists { width: auto; }
 
 .leads-table thead th {
