@@ -301,4 +301,11 @@ describe('store qualification page parsing', () => {
         assert.equal(page.facts.founded, '2009');
         assert.match(page.text, /print every order by hand/);
     });
+
+    it('reads JSON-LD when @graph is one object instead of a list', async () => {
+        const { parseHomepage } = await import('../personalization/siteOpener/parse.js');
+        const html = `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@graph":{"@type":"Organization","foundingDate":"2014","name":"Acme"}}</script><script type="application/ld+json">{"@graph":1}</script></head><body><main><h1>Candles</h1><p>Hand poured in Portland.</p></main></body></html>`;
+        const page = parseHomepage(html);
+        assert.equal(page.facts.founded, '2014');
+    });
 });

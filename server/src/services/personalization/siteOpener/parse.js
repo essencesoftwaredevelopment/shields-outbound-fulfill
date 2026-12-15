@@ -67,7 +67,11 @@ function siteFacts(root) {
         } catch {
             continue;
         }
-        for (const node of [data, ...(Array.isArray(data) ? data : []), ...(data?.['@graph'] || [])]) {
+        // @graph is a list in valid JSON-LD. A store that publishes one object
+        // (or a non-object) used to throw here and fail the whole qualify batch.
+        const graph = data?.['@graph'];
+        const graphNodes = Array.isArray(graph) ? graph : (graph && typeof graph === 'object' ? [graph] : []);
+        for (const node of [data, ...(Array.isArray(data) ? data : []), ...graphNodes]) {
             const type = [].concat(node?.['@type'] || []);
             if (!type.some((t) => /Organization|Store|LocalBusiness/i.test(t))) continue;
             if (node.foundingDate) facts.founded = clean(node.foundingDate);
