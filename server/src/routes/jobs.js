@@ -622,7 +622,11 @@ router.post('/jobs', uploadFields, async (req, res) => {
             : 3;
         let skipVerification = String(req.body.skipVerification || '').toLowerCase() === 'true';
         if (emailVerificationProvider === 'self_hosted' || adsOnly) skipVerification = true;
-        const skipEmailFinder = adsOnly || String(req.body.skipEmailFinder || '').toLowerCase() === 'true';
+        // File uploads: "Find Email" left unticked means no lookups. Without this the
+        // stage still ran for stores that already had a founder name on file from an
+        // earlier job. Filtered-leads jobs choose per stage and send skipEmailFinder.
+        const findEmailOff = !leadFilter && String(req.body.findEmail ?? 'true').toLowerCase() === 'false';
+        const skipEmailFinder = adsOnly || findEmailOff || String(req.body.skipEmailFinder || '').toLowerCase() === 'true';
         const skipDomainCheck = String(req.body.skipDomainCheck || '').toLowerCase() === 'true';
         const pipelineModeRaw = String(req.body.pipelineMode || 'standard').trim().toLowerCase();
         const pipelineMode = pipelineModeRaw === 'shopping_audit' && !adsOnly ? 'shopping_audit' : 'standard';
