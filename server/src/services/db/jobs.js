@@ -1354,6 +1354,19 @@ const META_ADS_ROW_JOIN = `
         ON dma.agency_id = c.agency_id
        AND dma.domain_normalized = co.domain_normalized`;
 
+// Store check verdict for this agency+domain. Only joined when a caller asks
+// for it (job preview and result download), so the Instantly upload rows and
+// their column mapping stay as they were.
+const STORE_CHECK_ROW_JOIN = `
+    LEFT JOIN domain_qualification dq
+        ON dq.agency_id = c.agency_id
+       AND dq.domain_normalized = co.domain_normalized`;
+const STORE_CHECK_ROW_SELECT = `,
+        dq.qualified AS store_check_qualified,
+        dq.probability AS store_check_probability,
+        dq.error AS store_check_error`;
+export const STORE_CHECK_HEADERS = ['store_check', 'store_check_score'];
+
 const UNIFIED_ROW_WHERE = `
     WHERE c.job_id = $1 AND c.role_type = 'founder'`;
 
@@ -1380,9 +1393,9 @@ function buildUnifiedOrderBy(shoppingAudit, { sortByCompleteness = false } = {})
     return 'ORDER BY co.domain_normalized ASC';
 }
 
-function buildUnifiedQueryParts(shoppingAudit, metaAds = false) {
-    const metaSelect = metaAds ? ',\n        dma.active_ads AS meta_active_ads' : '';
-    const metaJoin = metaAds ? META_ADS_ROW_JOIN : '';
+function buildUnifiedQueryParts(shoppingAudit, metaAds = false, storeCheck = false) {
+    const metaSelect = `${metaAds ? ',\n        dma.active_ads AS meta_active_ads' : ''}${storeCheck ? STORE_CHECK_ROW_SELECT : ''}`;
+    const metaJoin = `${metaAds ? META_ADS_ROW_JOIN : ''}${storeCheck ? STORE_CHECK_ROW_JOIN : ''}`;
     if (!shoppingAudit) {
         return {
             select: `SELECT ${UNIFIED_ROW_BASE_SELECT}${metaSelect}`,
@@ -1425,10 +1438,44 @@ export async function isShoppingAuditJobById(jobId) {
     return resolvePipelineMode(row.options || {}, row.stages || {}) === 'shopping_audit';
 }
 
-export function getUnifiedRowHeaders(shoppingAudit = false, metaAds = false) {
+export function getUnifiedRowHeaders(shoppingAudit = false, metaAds = false, storeCheck = false) {
     const headers = shoppingAudit ? SHOPPING_AUDIT_UNIFIED_HEADERS : STANDARD_UNIFIED_HEADERS;
-    if (!metaAds) return headers;
-    return [...headers, 'meta_active_ads'];
+    if (!metaAds && !storeCheck) return headers;
+    return [...headers, ...(storeCheck ? STORE_CHECK_HEADERS : []), ...(metaAds ? ['meta_active_ads'] : [])];
+}
+
+/**
+ * Store check columns for one row: "passed" / "not passed", "could not be read"
+ * when the only attempt failed, blank when the domain was never checked. The
+ * score is the 0 to 1 value the verdict was made on (0 when a rule decided).
+ */
+export function formatStoreCheck(row) {
+    const qualified = row.store_check_qualified;
+    const score = Number(row.store_check_probability);
+    return {
+        store_check: qualified === true ? 'passed'
+            : qualified === false ? 'not passed'
+                : row.store_check_error ? 'could not be read' : '',
+        store_check_score: typeof qualified === 'boolean' && Number.isFinite(score) ? score.toFixed(2) : ''
+    };
+}
+
+/** True once this job's store check has written at least one domain outcome. */
+export async function jobRanStoreCheck(jobId) {
+    const result = await pool.query(
+        `SELECT
+            COALESCE((options->'storeQualify'->>'enabled') = 'true', false) AS enabled,
+            EXISTS (
+                SELECT 1 FROM job_domains jd
+                 WHERE jd.job_id = jobs.id
+                   AND jd.qualify_status IS NOT NULL
+            ) AS ran
+         FROM jobs
+         WHERE id = $1`,
+        [jobId]
+    );
+    const row = result.rows[0];
+    return row?.enabled === true && row?.ran === true;
 }
 
 /** Blank when this domain was never successfully counted. Zero is a real count. */
@@ -1472,7 +1519,7 @@ export function formatUnifiedCsvLine(headers, row) {
     }).join(',');
 }
 
-function mapUnifiedContactRow(row, shoppingAudit = false, metaAds = false) {
+function mapUnifiedContactRow(row, shoppingAudit = false, metaAds = false, storeCheck = false) {
     const parts = String(row.founder_name || '').trim().split(/\s+/);
     const firstName = parts[0] || '';
     const lastName = parts.length > 1 ? parts.slice(1).join(' ') : '';
@@ -1485,6 +1532,7 @@ function mapUnifiedContactRow(row, shoppingAudit = false, metaAds = false) {
         last_name: lastName,
         personalization: row.personalization || row.first_line || ''
     };
+    if (storeCheck) Object.assign(base, formatStoreCheck(row));
     if (metaAds) {
         base.meta_active_ads = formatMetaActiveAds(row.meta_active_ads);
     }
@@ -1527,7 +1575,8 @@ async function resolveShoppingAuditFlag(jobId, options = {}) {
 export async function buildUnifiedRowsFromDb(jobId, scope = 'valid', options = {}) {
     const shoppingAudit = await resolveShoppingAuditFlag(jobId, options);
     const metaAds = await resolveMetaAdsFlag(jobId, options);
-    const { select, from } = buildUnifiedQueryParts(shoppingAudit, metaAds);
+    const storeCheck = options.storeCheck === true;
+    const { select, from } = buildUnifiedQueryParts(shoppingAudit, metaAds, storeCheck);
     const statusFilter = buildUnifiedScopeFilter(scope, options);
     const result = await pool.query(
         `${select}
@@ -1537,7 +1586,7 @@ export async function buildUnifiedRowsFromDb(jobId, scope = 'valid', options = {
         [jobId]
     );
 
-    return result.rows.map((row) => mapUnifiedContactRow(row, shoppingAudit, metaAds));
+    return result.rows.map((row) => mapUnifiedContactRow(row, shoppingAudit, metaAds, storeCheck));
 }
 
 /**
@@ -1607,7 +1656,8 @@ export async function listUnifiedRowsFromDb(jobId, {
 } = {}) {
     const shoppingAudit = await resolveShoppingAuditFlag(jobId, options);
     const metaAds = await resolveMetaAdsFlag(jobId, options);
-    const { select, from } = buildUnifiedQueryParts(shoppingAudit, metaAds);
+    const storeCheck = options.storeCheck === true;
+    const { select, from } = buildUnifiedQueryParts(shoppingAudit, metaAds, storeCheck);
     const statusFilter = buildUnifiedScopeFilter(scope, options);
     const orderBy = buildUnifiedOrderBy(shoppingAudit, { sortByCompleteness });
     const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
@@ -1626,7 +1676,7 @@ export async function listUnifiedRowsFromDb(jobId, {
     const total = result.rows[0]?._total_count ?? 0;
     const rows = result.rows.map((row) => {
         const { _total_count: _ignored, ...dataRow } = row;
-        return mapUnifiedContactRow(dataRow, shoppingAudit, metaAds);
+        return mapUnifiedContactRow(dataRow, shoppingAudit, metaAds, storeCheck);
     });
     return {
         rows,
@@ -1636,7 +1686,8 @@ export async function listUnifiedRowsFromDb(jobId, {
         hasMore: parsedOffset + rows.length < total,
         shoppingAudit,
         metaAds,
-        headers: getUnifiedRowHeaders(shoppingAudit, metaAds)
+        storeCheck,
+        headers: getUnifiedRowHeaders(shoppingAudit, metaAds, storeCheck)
     };
 }
 

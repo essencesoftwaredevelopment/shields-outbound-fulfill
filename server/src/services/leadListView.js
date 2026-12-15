@@ -78,6 +78,21 @@ export function mapLeadMetaAds(row) {
     };
 }
 
+/**
+ * Store check verdict for the lead's domain (domain_qualification); null when
+ * the domain was never checked. `rule` is set when a code rule decided it.
+ */
+export function mapLeadStoreCheck(row) {
+    if (row.store_check_checked_at == null && row.store_check_error == null) return null;
+    return {
+        qualified: typeof row.store_check_qualified === 'boolean' ? row.store_check_qualified : null,
+        score: toNumberOrNull(row.store_check_score),
+        rule: row.store_check_rule ? String(row.store_check_rule).replace(/^Rule:\s*/, '') : null,
+        checkedAt: row.store_check_checked_at ?? null,
+        error: row.store_check_error ?? null
+    };
+}
+
 export function mapLeadListRow(row, { tableView = false } = {}) {
     const lists = Array.isArray(row.lists) ? row.lists : [];
     const campaignsData = Array.isArray(row.campaigns_data) ? row.campaigns_data : [];
@@ -94,7 +109,8 @@ export function mapLeadListRow(row, { tableView = false } = {}) {
         founderFindCompletedAt: row.founder_find_completed_at,
         campaignsData: tableView ? mapTableCampaigns(campaignsData) : campaignsData,
         lists,
-        metaAds: mapLeadMetaAds(row)
+        metaAds: mapLeadMetaAds(row),
+        storeCheck: mapLeadStoreCheck(row)
     };
 
     if (tableView) return mapped;

@@ -85,6 +85,15 @@ import calendlyLogo from "@/app/assets/Calendly.png";
 const ACTIVE_JOB_POLL_MS = 10_000;
 const ACTIVE_JOB_POLL_MIN_GAP_MS = 5_000;
 
+
+/** "Passed" / "Not passed" / "Could not be read", or '' when the store was never checked. */
+function storeCheckLabel(check?: { qualified: boolean | null; error: string | null } | null): string {
+    if (!check) return '';
+    if (check.qualified === true) return 'Passed';
+    if (check.qualified === false) return 'Not passed';
+    return check.error ? 'Could not be read' : '';
+}
+
 function isAbortError(error: unknown) {
     return (error as { name?: string } | null)?.name === 'AbortError';
 }
@@ -205,6 +214,15 @@ type Lead = {
     /** Active Meta ad count for the domain (domain_meta_ads); null = never checked. */
     metaAds?: {
         activeAds: number | null;
+        checkedAt: string | null;
+        error: string | null;
+    } | null;
+    /** Store check verdict for the domain (domain_qualification); null = never checked. */
+    storeCheck?: {
+        qualified: boolean | null;
+        score: number | null;
+        /** Set when a code rule decided it, e.g. "the site is not in English". */
+        rule: string | null;
         checkedAt: string | null;
         error: string | null;
     } | null;
@@ -678,6 +696,8 @@ const LEAD_EXPORT_FIELDS: LeadExportFieldDef[] = [
     { key: 'meta_active_ads', label: 'Active Meta Ads', group: 'Meta Ads' },
     { key: 'meta_ads_checked_at', label: 'Meta Ads Checked At', group: 'Meta Ads' },
     { key: 'meta_ads_error', label: 'Meta Ads Last Error', group: 'Meta Ads' },
+    { key: 'store_check', label: 'Store Check', group: 'Store' },
+    { key: 'store_check_score', label: 'Store Check Score', group: 'Store' },
     { key: 'campaign_names', label: 'Campaign Names', group: 'Campaigns' },
     { key: 'campaign_count_all_time', label: 'Campaign Count All Time', group: 'Campaigns' },
     { key: 'campaign_count_active', label: 'Active Campaign Count', group: 'Campaigns' },
@@ -1161,6 +1181,10 @@ function getLeadExportValue(lead: Lead, key: string): unknown {
         return lead.metaAds?.checkedAt || '';
     case 'meta_ads_error':
         return lead.metaAds?.error || '';
+    case 'store_check':
+        return storeCheckLabel(lead.storeCheck);
+    case 'store_check_score':
+        return lead.storeCheck?.qualified != null && lead.storeCheck.score != null ? lead.storeCheck.score.toFixed(2) : '';
     case 'campaign_names':
         return getLeadCampaignNames(lead).join('; ');
     case 'campaign_count_all_time':
@@ -2644,6 +2668,8 @@ export default function ClientPage() {
         page_price?: string;
         other_signals?: string;
         meta_active_ads?: string;
+        store_check?: string;
+        store_check_score?: string;
     };
     type JobPreviewColumn = {
         key: keyof JobPreviewLead;
@@ -2657,11 +2683,22 @@ export default function ClientPage() {
         + (jobState.metaAds.reused || 0)
         + (jobState.metaAds.errors || 0) > 0
     );
+    const storeCheckRan = !!jobState?.storeQualify && (
+        (jobState.storeQualify.checked || 0)
+        + (jobState.storeQualify.reused || 0)
+        + (jobState.storeQualify.errors || 0) > 0
+    );
     const jobPreviewColumns = useMemo((): JobPreviewColumn[] => {
         const shoppingAudit = isShoppingAuditPipelineJob(jobState);
-        const metaAdsColumn: JobPreviewColumn[] = metaAdsRan
-            ? [{ key: 'meta_active_ads', label: 'Active Meta Ads' }]
-            : [];
+        const metaAdsColumn: JobPreviewColumn[] = [
+            ...(storeCheckRan
+                ? [
+                    { key: 'store_check' as const, label: 'Store check' },
+                    { key: 'store_check_score' as const, label: 'Score' },
+                ]
+                : []),
+            ...(metaAdsRan ? [{ key: 'meta_active_ads' as const, label: 'Active Meta Ads' }] : []),
+        ];
         if (!shoppingAudit) {
             return [
                 { key: 'domain' as const, label: 'Domain' },
@@ -2692,7 +2729,7 @@ export default function ClientPage() {
             { key: 'personalization' as const, label: 'Personalization', multiline: true, minWidth: '360px' },
             ...metaAdsColumn,
         ];
-    }, [jobState, metaAdsRan]);
+    }, [jobState, metaAdsRan, storeCheckRan]);
 
     const renderJobPreviewCell = (lead: JobPreviewLead, column: { key: keyof JobPreviewLead; multiline?: boolean; link?: boolean; minWidth?: string }) => {
         const { key, multiline, link, minWidth } = column;
@@ -4429,6 +4466,15 @@ export default function ClientPage() {
                 activeAds: typeof row.metaAds.activeAds === "number" ? row.metaAds.activeAds : null,
                 checkedAt: row.metaAds.checkedAt || null,
                 error: row.metaAds.error || null,
+            }
+            : null,
+        storeCheck: row.storeCheck && typeof row.storeCheck === "object"
+            ? {
+                qualified: typeof row.storeCheck.qualified === "boolean" ? row.storeCheck.qualified : null,
+                score: typeof row.storeCheck.score === "number" ? row.storeCheck.score : null,
+                rule: row.storeCheck.rule || null,
+                checkedAt: row.storeCheck.checkedAt || null,
+                error: row.storeCheck.error || null,
             }
             : null,
         insights: row.insights || undefined,
@@ -17284,6 +17330,20 @@ export default function ClientPage() {
                                                     : selectedLead.metaAds?.error
                                                         ? `Count failed: ${selectedLead.metaAds.error}`
                                                         : null
+                                            },
+                                            {
+                                                label: 'Store Check',
+                                                value: (() => {
+                                                    const check = selectedLead.storeCheck;
+                                                    const label = storeCheckLabel(check);
+                                                    if (!check || !label) return null;
+                                                    if (check.qualified == null) return `${label}${check.error ? `: ${check.error}` : ''}`;
+                                                    const on = check.checkedAt
+                                                        ? `, checked ${new Date(check.checkedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`
+                                                        : '';
+                                                    const why = check.rule ? `rule: ${check.rule}` : `score ${(check.score ?? 0).toFixed(2)}`;
+                                                    return `${label} (${why}${on})`;
+                                                })()
                                             },
                                             {
                                                 label: 'Store Leads Synced',

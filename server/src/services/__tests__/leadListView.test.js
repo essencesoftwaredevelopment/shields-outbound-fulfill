@@ -93,6 +93,7 @@ describe('mapLeadListRow', () => {
             'lists',
             'metaAds',
             'status',
+            'storeCheck',
             'verified'
         ]);
         assert.equal(mapped.verified, true);

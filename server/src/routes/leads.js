@@ -1000,6 +1000,20 @@ const LEAD_FILTER_FIELDS = [
             { key: 'last_count_failed', label: 'Last Count Failed' }
         ]
     },
+    // ── Store check (domain_qualification, from the run modal's "Check each store first") ──
+    {
+        key: 'store_check_score',
+        label: 'Store Check Score (0 to 1)',
+        type: 'number',
+        operators: [
+            { key: 'gte', label: 'Greater Than Or Equal' },
+            { key: 'gt', label: 'Greater Than' },
+            { key: 'lt', label: 'Less Than' },
+            { key: 'lte', label: 'Less Than Or Equal' },
+            { key: 'is_empty', label: 'Never Checked' },
+            { key: 'not_empty', label: 'Checked' }
+        ]
+    },
     {
         key: 'country_code',
         label: 'Store Country',
@@ -1861,7 +1875,7 @@ const DATE_FILTER_FIELDS = new Set([
 ]);
 const NUMERIC_FILTER_FIELDS = new Set([
     'campaign_count_all_time', 'campaign_count_active', 'annual_revenue_min', 'annual_revenue_max',
-    'est_monthly_sales_usd', 'domain_length', 'meta_active_ads'
+    'est_monthly_sales_usd', 'domain_length', 'meta_active_ads', 'store_check_score'
 ]);
 
 function normalizeLeadFilterValue(fieldKey, operatorKey, rawValue) {
@@ -2622,6 +2636,23 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
             continue;
         }
 
+        // ── Store check: last verdict per domain (domain_qualification) ──
+        // Same shape as Meta ads: EXISTS on the (agency_id, domain) primary key.
+        // A score comparison only matches domains that were judged.
+        if (fieldKey === 'store_check_score') {
+            const storeCheckExists = (condition) => `EXISTS (
+                SELECT 1 FROM domain_qualification dq
+                 WHERE dq.agency_id = co.agency_id
+                   AND dq.domain_normalized = co.domain_normalized
+                   AND ${condition})`;
+            const compare = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[operatorKey];
+            // ::real so "at least 0.9" includes a stored single-precision 0.9.
+            if (compare) clauses.push(storeCheckExists(`dq.probability ${compare} ${bindParam(Number(normalizedValue))}::real`));
+            else if (operatorKey === 'is_empty') clauses.push(`NOT ${storeCheckExists('dq.probability IS NOT NULL')}`);
+            else if (operatorKey === 'not_empty') clauses.push(storeCheckExists('dq.probability IS NOT NULL'));
+            continue;
+        }
+
         // ── Meta ads: last successful count per domain (domain_meta_ads) ──
         // EXISTS on the (agency_id, domain) primary key, so filtered counts
         // never join the table row by row. "Less than N" only matches domains
@@ -3137,6 +3168,11 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
                 dma.active_ads AS meta_active_ads,
                 dma.checked_at AS meta_ads_checked_at,
                 dma.error AS meta_ads_error,
+                dq.qualified AS store_check_qualified,
+                dq.probability AS store_check_score,
+                dq.checked_at AS store_check_checked_at,
+                dq.error AS store_check_error,
+                CASE WHEN dq.signals LIKE 'Rule: %' THEN split_part(dq.signals, E'\n', 1) END AS store_check_rule,
                 ${isTableView ? '' : `
                 pc.est_monthly_sales_usd,
                 pc.country_code,
@@ -3164,6 +3200,8 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
             FROM paged_contacts pc
             LEFT JOIN domain_meta_ads dma
                 ON dma.agency_id = $1 AND dma.domain_normalized = pc.domain_normalized
+            LEFT JOIN domain_qualification dq
+                ON dq.agency_id = $1 AND dq.domain_normalized = pc.domain_normalized
             ${pagedCampaignStatsLateralJoin}
             ${pagedListsLateralJoin}
             ${isTableView ? '' : 'LEFT JOIN contact_insights ci ON ci.contact_id = pc.id'}
@@ -3514,6 +3552,11 @@ router.get('/leads/lookup', verifyFirebaseToken, async (req, res) => {
                 dma.active_ads AS meta_active_ads,
                 dma.checked_at AS meta_ads_checked_at,
                 dma.error AS meta_ads_error,
+                dq.qualified AS store_check_qualified,
+                dq.probability AS store_check_score,
+                dq.checked_at AS store_check_checked_at,
+                dq.error AS store_check_error,
+                CASE WHEN dq.signals LIKE 'Rule: %' THEN split_part(dq.signals, E'\n', 1) END AS store_check_rule,
                 ci.annual_revenue_text,
                 ci.annual_revenue_min,
                 ci.annual_revenue_max,
@@ -3579,6 +3622,8 @@ router.get('/leads/lookup', verifyFirebaseToken, async (req, res) => {
              JOIN companies co ON co.id = c.company_id
              LEFT JOIN domain_meta_ads dma
                 ON dma.agency_id = c.agency_id AND dma.domain_normalized = co.domain_normalized
+             LEFT JOIN domain_qualification dq
+                ON dq.agency_id = c.agency_id AND dq.domain_normalized = co.domain_normalized
              LEFT JOIN contact_insights ci ON ci.contact_id = c.id
              WHERE c.agency_id = $1
                AND c.client_id = $2

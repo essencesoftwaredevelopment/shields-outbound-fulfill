@@ -15,6 +15,7 @@ import {
     filterUnifiedRowsByEmailStatus,
     formatUnifiedCsvLine,
     getUnifiedRowHeaders,
+    jobRanStoreCheck,
     isShoppingAuditJobById,
     jobRanMetaAds,
     shoppingAuditFromJobRow,
@@ -463,11 +464,13 @@ router.get('/jobs/:id/leads-preview', async (req, res) => {
         const includeRisky = req.query.includeRisky !== 'false';
         const options = scope === 'valid' ? { includeValid, includeRisky } : {};
         const shoppingAudit = shoppingAuditFromJobRow(row);
+        const storeCheck = await jobRanStoreCheck(jobId);
         const result = await listUnifiedRowsFromDb(jobId, {
             scope,
             limit,
             offset,
             shoppingAudit,
+            storeCheck,
             sortByCompleteness: true,
             ...options
         });
@@ -1146,15 +1149,16 @@ router.get('/jobs/:id/result', async (req, res) => {
     try {
         const shoppingAudit = await isShoppingAuditJobById(jobId);
         const metaAds = await jobRanMetaAds(jobId);
+        const storeCheck = await jobRanStoreCheck(jobId);
         const rows = await buildUnifiedRowsFromDb(
             jobId,
             scopeParam === 'valid' ? 'valid' : 'all',
-            { shoppingAudit, metaAds }
+            { shoppingAudit, metaAds, storeCheck }
         );
         if (!rows.length) {
             return res.status(404).json({ error: 'No data to export.' });
         }
-        const headers = getUnifiedRowHeaders(shoppingAudit, metaAds);
+        const headers = getUnifiedRowHeaders(shoppingAudit, metaAds, storeCheck);
         const filename = `results-${jobId}-${scopeParam}.csv`;
         res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
