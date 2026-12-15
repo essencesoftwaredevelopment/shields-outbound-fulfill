@@ -40,19 +40,27 @@ const page = ({ lang = 'en', currency = '{"active":"USD","rate":"1.0"}', body = 
 const SHOP_BODY = '<a href="/collections/all">Shop now</a><a href="/products/cedar-candle">Cedar Candle</a><span>$24.00</span>';
 
 describe('store qualification facts', () => {
-    it('reads a product feed: one price per product, typical = median', () => {
+    it('reads a product feed: one price per product, wholesale packs left out of prices and titles', () => {
         const facts = productFacts(feed(
             product('Cedar Candle', '24.00'),
             product('Fig Candle', '32.50', { variants: [{ price: '32.50', requires_shipping: true, available: false }, { price: '90.00' }] }),
             product('Wholesale case of 24 candles', '300.00')
         ));
         assert.equal(facts.count, '3');
-        assert.equal(facts.typical, 32.5);
+        assert.equal(facts.typical, 24);
         assert.equal(facts.low, 24);
-        assert.equal(facts.high, 300);
+        assert.equal(facts.high, 32.5);
+        assert.deepEqual(facts.titles, ['Cedar Candle', 'Fig Candle']);
         assert.equal(facts.shipped, true);
         assert.equal(facts.bulkTitles, 1);
         assert.deepEqual(facts.types, ['Candles']);
+    });
+
+    it('describes the wholesale packs when a store lists nothing else', () => {
+        const facts = productFacts(feed(product('Wholesale case of 24 candles', '300.00'), product('Bulk wicks', '80.00')));
+        assert.equal(facts.typical, 80);
+        assert.equal(facts.bulkTitles, 2);
+        assert.match(buildSignals({ products: facts }), /every listing is a wholesale or bulk pack/);
     });
 
     it('returns null for anything that is not a feed with products', () => {
@@ -124,13 +132,13 @@ describe('store qualification signals', () => {
     });
 
     it('never exceeds the budget', () => {
-        const many = Array.from({ length: 12 }, (_, i) => product(`A very long product title number ${i} `.repeat(4), '24.00', { product_type: `Type ${i}` }));
+        const many = Array.from({ length: 40 }, (_, i) => product(`A very long product title number ${i} `.repeat(4), '24.00', { product_type: `Type ${i}` }));
         const text = buildSignals({
             products: productFacts(feed(...many)),
             home: homepageFacts(page({ body: `${SHOP_BODY}<p>${'Plenty of copy about candles and wicks. '.repeat(40)}</p>` }), 'https://acme.example/')
         });
         assert.ok(text.length <= SIGNAL_BUDGET, `got ${text.length}`);
-        assert.match(text, /Products: 12 or more listed/);
+        assert.match(text, /Products: 40 or more listed/);
     });
 
     it('reads a Context.dev markdown page', () => {

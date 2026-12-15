@@ -23,7 +23,11 @@ import { DECISIONS_URL, DECISIONS_MODEL, parseDecisionsResponse } from './founde
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const FETCH_TIMEOUT_MS = 10_000;
 const MAX_BODY_BYTES = 3_000_000;
-const PRODUCT_SAMPLE = 12;
+/**
+ * Products read from the feed. The feed lists newest first, and brands often add
+ * a run of wholesale cases last, so a short sample can miss the whole consumer range.
+ */
+const PRODUCT_SAMPLE = 40;
 
 /** Extra tries after a 429, and the longest single wait. */
 const MAX_429_RETRIES = 3;
@@ -45,7 +49,7 @@ const DECISIONS_TIMEOUT_MS = 20_000;
 const DECISIONS_MAX_ATTEMPTS = 3;
 
 export const QUALIFY_QUESTION = 'is_dtc_ecommerce_store';
-export const QUALIFY_PREDICATE = `Is this an English-language online store whose main business is selling products directly to consumers, who buy on the site? Digital products count, and prices in any currency are fine. False when the site mainly sells to businesses or wholesale buyers, mainly offers services, bookings, courses or content, or is not really trading: a placeholder, parked or empty store, no prices listed, or only test, sample or filler products.`;
+export const QUALIFY_PREDICATE = `Is this an English-language online store that sells products shoppers can order on the site? Digital products count. Prices in any currency and at any level are fine. A brand that also sells wholesale packs, or that is taking early-access orders before launch, still counts. False when the site sells only to businesses or wholesale buyers, mainly offers services, bookings, courses or content, or is not a real store: a placeholder, parked or test site.`;
 
 /**
  * Rules decided in code, before the model is asked. Each is a plain fact about
@@ -183,8 +187,12 @@ export function productFacts(json) {
     }
     if (!Array.isArray(items) || !items.length) return null;
     const variants = items.flatMap((p) => p.variants || []);
+    // Wholesale cases and bulk lots sit next to the consumer range on many brand
+    // stores. Prices and titles describe the consumer range whenever there is one.
+    const regular = items.filter((p) => !BULK_TITLE_RE.test(String(p.title || '')));
+    const shown = regular.length ? regular : items;
     // One price per product (its cheapest variant), so a product with many variants counts once.
-    const perProduct = items
+    const perProduct = shown
         .map((p) => Math.min(...(p.variants || []).map((v) => Number(v.price)).filter((n) => n > 0)))
         .filter((n) => Number.isFinite(n));
     return {
@@ -195,9 +203,9 @@ export function productFacts(json) {
         shipped: variants.some((v) => v.requires_shipping === true),
         inStock: variants.some((v) => v.available === true),
         types: [...new Set(items.map((p) => squeeze(p.product_type)).filter(Boolean))],
-        titles: items.map((p) => p.title),
+        titles: shown.map((p) => p.title),
         sampled: items.length,
-        bulkTitles: items.filter((p) => BULK_TITLE_RE.test(String(p.title || ''))).length
+        bulkTitles: items.length - regular.length
     };
 }
 
@@ -236,7 +244,7 @@ export function shopUsdRate(html) {
     return (Number.isFinite(rate) && rate > 0 ? rate : 1) * USD_PER_UNIT[active];
 }
 
-const BULK_TITLE_RE = /\b(wholesale|bulk|pallets?|case of \d+|\d+\s?(pieces|pcs|units)\b)/i;
+const BULK_TITLE_RE = /\b(wholesale|bulk|pallets?|master case|(case|carton) of \d+|(shipping|foot) container|\d+\s?(pieces|pcs|units)\b)/i;
 const WHOLESALE_RE = /\b(wholesale|b2b|distributors?|trade (account|pricing|program)|bulk orders?|request a quote|get a quote|minimum order)\b/i;
 const SERVICE_RE = /\b(book (a|an|now|online|your)|appointments?|schedule (a|your) (call|demo|consultation)|free consultation|request a demo|our services)\b/i;
 const CART_RE = /\b(add to (cart|bag|basket)|\/cart\b|checkout)\b/i;
@@ -344,6 +352,9 @@ export function buildSignals({ products = null, home = null, feedEmpty = false }
             `Products: ${products.count} listed, ${priceText(products, home?.usdPerUnit)}, `
             + `${products.shipped ? 'shipped physical goods' : 'nothing needs shipping (digital or service)'}, `
             + `${products.inStock ? 'in stock' : 'none in stock'}`
+            + (products.bulkTitles && products.bulkTitles < products.sampled
+                ? `; also lists ${products.bulkTitles} wholesale or bulk packs alongside them` : '')
+            + (products.bulkTitles && products.bulkTitles === products.sampled ? '; every listing is a wholesale or bulk pack' : '')
         );
     }
     if (!products && feedEmpty) lines.push('Products: none listed in the store\'s product feed');
@@ -360,12 +371,10 @@ export function buildSignals({ products = null, home = null, feedEmpty = false }
         if (!products) {
             lines.push(`Shop signs: cart or checkout ${home.cart ? 'present' : 'not found'}, prices ${home.pricesShown ? 'shown' : 'not shown'}`);
         }
-        const wording = [home.wholesale && 'wholesale or B2B', home.service && 'booking or services'].filter(Boolean);
-        if (wording.length) lines.push(`Homepage wording: mentions ${wording.join(' and ')}`);
+        if (home.service) lines.push('Homepage wording: mentions booking or services');
         if (home.description) lines.push(`Description: ${cut(home.description, 140)}`);
     }
     if (products) {
-        if (products.bulkTitles) lines.push(`Wholesale or bulk in product titles: ${products.bulkTitles} of ${products.sampled}`);
         lines.push(`Titles: ${joinWithin(products.titles, home ? 140 : 300, 45)}`);
         if (products.types.length) lines.push(`Product types: ${joinWithin(products.types, 60, 25)}`);
     }
@@ -398,7 +407,7 @@ export function signalsFromMarkdown(markdown) {
     if (body.length < MIN_HOMEPAGE_SIGNAL_CHARS) return null;
     const headline = copy.find((l) => l.startsWith('#'))?.replace(/^#+\s*/, '') || null;
     const flat = squeeze(body.replace(/^#+\s*/gm, ''));
-    const wording = [WHOLESALE_RE.test(body) && 'wholesale or B2B', SERVICE_RE.test(body) && 'booking or services'].filter(Boolean);
+    const wording = [SERVICE_RE.test(body) && 'booking or services'].filter(Boolean);
     const platform = platformOf(raw);
 
     return pack([
