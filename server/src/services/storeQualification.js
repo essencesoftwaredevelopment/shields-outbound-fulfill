@@ -28,6 +28,12 @@ const MAX_BODY_BYTES = 3_000_000;
  * a run of wholesale cases last, so a short sample can miss the whole consumer range.
  */
 const PRODUCT_SAMPLE = 40;
+/**
+ * Shopify shows each visitor their own country's storefront: its currency (in
+ * the product feed too) and, on multi-language stores, its language. Asking for
+ * the US one makes the verdict the same wherever the request comes from.
+ */
+const US_STOREFRONT = 'country=US';
 
 /** Extra tries after a 429, and the longest single wait. */
 const MAX_429_RETRIES = 3;
@@ -78,8 +84,10 @@ export function ruleVerdict({ products = null, home = null }) {
     if (home?.locked) return 'the storefront is password-locked';
     if (home?.language && !/^en/.test(home.language)) return `the site is not in English (language "${home.language}")`;
     const typicalUsd = products?.typical != null && home?.usdPerUnit ? products.typical * home.usdPerUnit : null;
-    if (typicalUsd !== null && typicalUsd <= RULES.minTypicalPriceUsd) {
-        return `the typical product costs about ${money(typicalUsd)}, which is ${money(RULES.minTypicalPriceUsd)} or less`;
+    // Judged on each product's dearest option: too cheap means even that is $5 or less.
+    const topUsd = products?.typicalTop != null && home?.usdPerUnit ? products.typicalTop * home.usdPerUnit : null;
+    if (topUsd !== null && topUsd <= RULES.minTypicalPriceUsd) {
+        return `the typical product costs about ${money(topUsd)}, which is ${money(RULES.minTypicalPriceUsd)} or less`;
     }
     if (home && typicalUsd !== null && typicalUsd >= RULES.whatsappPriceUsd
         && home.whatsapp >= RULES.whatsappLinks && home.words < RULES.whatsappMaxWords) {
@@ -168,6 +176,11 @@ const USD_PER_UNIT = {
     PHP: 0.017, VND: 0.00004, MXN: 0.055, BRL: 0.18, ARS: 0.001, CLP: 0.0011, COP: 0.00025, ZAR: 0.055, NGN: 0.00065
 };
 
+/** Placeholder prices: this or less, with at least this many other products typically priced this high. */
+const PLACEHOLDER_PRICE_MAX = 1;
+const PLACEHOLDER_MIN_REAL = 3;
+const PLACEHOLDER_REAL_TYPICAL_MIN = 50;
+
 const money = (n) => `$${n < 10 ? Number(n.toFixed(2)) : Math.round(n)}`;
 const median = (values) => {
     const sorted = [...values].sort((x, y) => x - y);
@@ -191,15 +204,27 @@ export function productFacts(json) {
     // stores. Prices and titles describe the consumer range whenever there is one.
     const regular = items.filter((p) => !BULK_TITLE_RE.test(String(p.title || '')));
     const shown = regular.length ? regular : items;
-    // One price per product (its cheapest variant), so a product with many variants counts once.
-    const perProduct = shown
-        .map((p) => Math.min(...(p.variants || []).map((v) => Number(v.price)).filter((n) => n > 0)))
-        .filter((n) => Number.isFinite(n));
+    // One price per product, so a product with many variants counts once: its
+    // middle option for "typical", its dearest for `typicalTop`. Size-priced
+    // products (a $1 pocket print, $5.50 for the full size) are not $1 products.
+    let priced = shown
+        .map((p) => (p.variants || []).map((v) => Number(v.price)).filter((n) => n > 0).sort((x, y) => x - y))
+        .filter((prices) => prices.length);
+    // $1-or-less next to prices in the hundreds is a placeholder (sold item,
+    // price on request), not what the store charges. A store of genuinely cheap
+    // goods has no such gap and keeps every price.
+    const real = priced.filter((prices) => prices[prices.length - 1] > PLACEHOLDER_PRICE_MAX);
+    if (real.length >= PLACEHOLDER_MIN_REAL && real.length < priced.length
+        && median(real.map((prices) => prices[prices.length - 1])) >= PLACEHOLDER_REAL_TYPICAL_MIN) {
+        priced = real;
+    }
+    const middles = priced.map((prices) => median(prices));
     return {
         count: items.length >= PRODUCT_SAMPLE ? `${PRODUCT_SAMPLE} or more` : String(items.length),
-        typical: median(perProduct),
-        low: perProduct.length ? Math.min(...perProduct) : null,
-        high: perProduct.length ? Math.max(...perProduct) : null,
+        typical: median(middles),
+        typicalTop: median(priced.map((prices) => prices[prices.length - 1])),
+        low: priced.length ? Math.min(...priced.map((prices) => prices[0])) : null,
+        high: priced.length ? Math.max(...priced.map((prices) => prices[prices.length - 1])) : null,
         shipped: variants.some((v) => v.requires_shipping === true),
         inStock: variants.some((v) => v.available === true),
         types: [...new Set(items.map((p) => squeeze(p.product_type)).filter(Boolean))],
@@ -231,17 +256,18 @@ function priceText(products, usdPerUnit) {
 }
 
 /**
- * US dollars per unit of the shop's own currency, from the storefront's
- * `Shopify.currency = { active, rate }`. `active` is what this visitor is shown
- * (it follows the visitor's country) and `rate` converts shop currency to it,
- * so shop → USD is rate × USD-per-active. Null when the page does not say.
+ * US dollars per unit of the product feed's prices, from the storefront's
+ * `Shopify.currency = { active }`. The feed and the page are both priced in the
+ * currency this visitor is shown (`active`, which follows the visitor's
+ * country), so the feed needs only USD-per-active. `rate` (shop currency →
+ * active) must not be applied on top: that converted twice and turned a $75
+ * dress into $0.25. Both requests ask for the US storefront, so `active` is USD
+ * wherever the store sells in dollars. Null when the page does not say.
  */
 export function shopUsdRate(html) {
     const block = String(html || '').match(/Shopify\.currency\s*=\s*\{([^}]*)\}/)?.[1] || '';
     const active = block.match(/"active"\s*:\s*"([A-Z]{3})"/)?.[1];
-    const rate = Number(block.match(/"rate"\s*:\s*"?([\d.]+)/)?.[1]);
-    if (!active || !USD_PER_UNIT[active]) return null;
-    return (Number.isFinite(rate) && rate > 0 ? rate : 1) * USD_PER_UNIT[active];
+    return (active && USD_PER_UNIT[active]) || null;
 }
 
 const BULK_TITLE_RE = /\b(wholesale|bulk|pallets?|master case|(case|carton) of \d+|(shipping|foot) container|\d+\s?(pieces|pcs|units)\b)/i;
@@ -485,8 +511,8 @@ export async function fetchStoreSignals(domain, { scrape = null } = {}) {
     });
 
     const [productsRes, homeRes] = await Promise.all([
-        getWithBackoff(`https://${domain}/products.json?limit=${PRODUCT_SAMPLE}`, 'application/json', tally),
-        getWithBackoff(`https://${domain}/`, 'text/html', tally)
+        getWithBackoff(`https://${domain}/products.json?limit=${PRODUCT_SAMPLE}&${US_STOREFRONT}`, 'application/json', tally),
+        getWithBackoff(`https://${domain}/?${US_STOREFRONT}`, 'text/html', tally)
     ]);
     statuses.products = productsRes.status;
     statuses.home = homeRes.status;

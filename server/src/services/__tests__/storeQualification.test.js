@@ -49,7 +49,7 @@ describe('store qualification facts', () => {
         assert.equal(facts.count, '3');
         assert.equal(facts.typical, 24);
         assert.equal(facts.low, 24);
-        assert.equal(facts.high, 32.5);
+        assert.equal(facts.high, 90);
         assert.deepEqual(facts.titles, ['Cedar Candle', 'Fig Candle']);
         assert.equal(facts.shipped, true);
         assert.equal(facts.bulkTitles, 1);
@@ -72,12 +72,12 @@ describe('store qualification facts', () => {
         assert.equal(isEmptyFeed(feed(product('A'))), false);
     });
 
-    it('converts shop currency to US dollars through the visitor rate', () => {
+    it('converts the currency the visitor is shown to US dollars, ignoring the shop rate', () => {
         assert.equal(shopUsdRate('Shopify.currency = {"active":"USD","rate":"1.0"};'), 1);
-        // A Danish shop seen by a US visitor: rate converts DKK to the USD shown.
-        assert.equal(shopUsdRate('Shopify.currency = {"active":"USD","rate":"0.145"};'), 0.145);
-        // A US shop seen by a European visitor: 0.92 EUR per USD, times USD per EUR.
-        assert.ok(Math.abs(shopUsdRate('Shopify.currency = {"active":"EUR","rate":"0.92"};') - 0.9936) < 1e-9);
+        // A Pakistani shop seen by a US visitor: the feed is already in dollars.
+        assert.equal(shopUsdRate('Shopify.currency = {"active":"USD","rate":"0.0036"};'), 1);
+        // A US shop seen by a European visitor: the feed is in euros.
+        assert.equal(shopUsdRate('Shopify.currency = {"active":"EUR","rate":"0.92"};'), 1.08);
         assert.equal(shopUsdRate('<html>no currency here</html>'), null);
         assert.equal(shopUsdRate('Shopify.currency = {"active":"XXX","rate":"1.0"};'), null);
     });
@@ -192,6 +192,29 @@ describe('store qualification rules', () => {
         assert.match(ruleVerdict({ products: normal, home: home({ currency: '{"active":"INR","rate":"1.0"}' }) }), /typical product costs about \$0\.29/);
         // No currency known: the rule cannot tell, so the model decides.
         assert.equal(ruleVerdict({ products: cheap }), null);
+    });
+
+    it('judges size-priced products on their dearest option, not the pocket size', () => {
+        const sizes = [{ price: '1.00' }, { price: '3.00' }, { price: '5.50' }];
+        const transfers = productFacts(feed(product('Santa transfer', '1.00', { variants: sizes }), product('Tree transfer', '1.00', { variants: sizes })));
+        assert.equal(transfers.typical, 3);
+        assert.equal(transfers.typicalTop, 5.5);
+        assert.equal(ruleVerdict({ products: transfers, home: home() }), null);
+    });
+
+    it('ignores $1 placeholder prices next to real ones, but keeps genuinely cheap stores cheap', () => {
+        const rugs = productFacts(feed(
+            product('Rug A', '1.00'), product('Rug B', '1.00'), product('Rug C', '1.00'), product('Rug D', '1.00'),
+            product('Rug E', '3275.00'), product('Rug F', '4500.00'), product('Rug G', '20000.00')
+        ));
+        assert.equal(rugs.typical, 4500);
+        assert.equal(rugs.low, 3275);
+        const cards = productFacts(feed(
+            product('Card A', '0.10'), product('Card B', '0.25'), product('Card C', '0.50'), product('Card D', '1.00'),
+            product('Card E', '3.00'), product('Card F', '4.00'), product('Card G', '20.00')
+        ));
+        assert.equal(cards.typical, 1);
+        assert.match(ruleVerdict({ products: cards, home: home() }), /\$5 or less/);
     });
 
     it('rejects high prices sold over WhatsApp with little copy', () => {
