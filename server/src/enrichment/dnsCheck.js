@@ -1,5 +1,10 @@
-import { promises as dns } from 'dns';
+import { Resolver } from 'dns/promises';
 import { DNS_QUERY_TIMEOUT_MS } from './domainPrepConfig.js';
+
+// dns.lookup asks Vercel's resolver for IPv4 and IPv6 together, and that
+// answer takes about 2s. One IPv4 query to 1.1.1.1 does not. It follows a CNAME.
+const resolver = new Resolver();
+resolver.setServers(['1.1.1.1', '1.0.0.1']);
 
 function withDnsTimeout(promise, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -22,12 +27,11 @@ export function isDnsMiss(error) {
 }
 
 /**
- * One lookup. It returns the IPv4 and IPv6 addresses and follows a CNAME.
- * A timeout or resolver failure stays unknown; only a real miss is dead.
+ * One IPv4 query. A timeout or resolver failure stays unknown; only a real miss is dead.
  */
 export async function checkDomainDns(domain) {
     try {
-        const addresses = await withDnsTimeout(dns.lookup(domain, { all: true }), DNS_QUERY_TIMEOUT_MS);
+        const addresses = await withDnsTimeout(resolver.resolve4(domain), DNS_QUERY_TIMEOUT_MS);
         if (Array.isArray(addresses) && addresses.length > 0) return { domain, status: 'live' };
         return { domain, status: 'dead' };
     } catch (error) {
