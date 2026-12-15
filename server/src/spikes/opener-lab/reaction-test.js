@@ -3,11 +3,10 @@
  * Opener lab: one-off test of a reaction prompt (default prompts/v8-reactions.md), no loop.
  *
  * From server/: node src/spikes/opener-lab/reaction-test.js [--prompt v8-reactions] [--stores 30] [--efforts minimal,low]
- *     [--model gpt-6-luna] [--source cache|live] [--label name]
+ *     [--model gpt-6-luna] [--label name]
  *
- * --source live fetches each store now with plain GETs and the fetch spike's parser
- * (src/spikes/fetch-spike/vercel/lib/parse.js) instead of the cached Context.dev text; the store text
- * each line was written from is saved under contexts/.
+ * Store text comes from the cached Context.dev data; the text each line was written from is saved
+ * under contexts/.
  *
  * Stores: the 15 optimisation stores used for the v6 test (spread across the alphabet), then the
  * rest spread across the remaining optimisation stores. One gpt-5-mini call per line, as production
@@ -39,7 +38,6 @@ const PROMPT = args.prompt || 'v8-reactions';
 const TOTAL = Number(args.stores || 30);
 const EFFORTS = (args.efforts || 'minimal,low').split(',');
 const MODEL = args.model || OPENAI.generatorModel;
-const SOURCE = args.source || 'cache';
 const FIRST = 15; // the v6 test's stores
 const ANGLES = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
 const MAX_WORDS = 24;
@@ -135,16 +133,12 @@ async function main() {
     const first = spread(sorted, FIRST);
     const firstSet = new Set(first.map((e) => e.domain));
     const picks = [...first, ...spread(sorted.filter((e) => !firstSet.has(e.domain)), TOTAL - FIRST)];
-    const { fetchStoreContext } = SOURCE === 'live' ? await import('../fetch-spike/live.js') : {};
     const fetchLimit = pLimit(10);
     const stores = await Promise.all(
         picks.map((e) =>
             fetchLimit(async () => ({
                 domain: e.domain,
-                context:
-                    SOURCE === 'live'
-                        ? (await fetchStoreContext(e.domain)).context
-                        : buildContext(JSON.parse(await fs.readFile(path.join(PATHS.cache, `${e.domain}.json`), 'utf8')))
+                context: buildContext(JSON.parse(await fs.readFile(path.join(PATHS.cache, `${e.domain}.json`), 'utf8')))
             }))
         )
     );
@@ -204,7 +198,7 @@ async function main() {
     await fs.mkdir(OUT, { recursive: true });
     await fs.writeFile(path.join(OUT, 'results.json'), JSON.stringify({ prompt: PROMPT, efforts: EFFORTS, summaries, byEffort, usd }, null, 2));
 
-    const md = [`# ${PROMPT}: ${stores.length} stores, ${MODEL}, efforts ${EFFORTS.join(' vs ')}, store text from ${SOURCE === 'live' ? 'plain GET + parser' : 'cached Context.dev'}`, ''];
+    const md = [`# ${PROMPT}: ${stores.length} stores, ${MODEL}, efforts ${EFFORTS.join(' vs ')}, store text from cached Context.dev`, ''];
     md.push(`| | ${EFFORTS.join(' | ')} |`, `|---|${EFFORTS.map(() => '---').join('|')}|`);
     const row = (label, f) => md.push(`| ${label} | ${EFFORTS.map((e) => f(summaries[e])).join(' | ')} |`);
     row('Pass hard checks', (s) => `${s.pass}/${stores.length}`);
