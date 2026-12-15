@@ -81,6 +81,8 @@ export interface CreatePipelineJobOptions {
     campaignId?: string;
     autoInstantly?: AutoInstantlyConfig;
     metaAds?: MetaAdsConfig;
+    /** Judge each store before founder lookup and skip non-consumer stores. */
+    storeQualify?: boolean;
     findFounder?: boolean;
     skipFounderFinder?: boolean;
     findEmail?: boolean;
@@ -117,6 +119,8 @@ export interface CreateFilteredPipelineJobOptions {
     campaignId?: string;
     autoInstantly?: AutoInstantlyConfig;
     metaAds?: MetaAdsConfig;
+    /** Judge each store before founder lookup and skip non-consumer stores. */
+    storeQualify?: boolean;
     findFounder?: boolean;
     skipFounderFinder?: boolean;
     findEmail?: boolean;
@@ -145,6 +149,7 @@ export async function createFilteredPipelineJob({
     campaignId,
     autoInstantly,
     metaAds,
+    storeQualify,
     findFounder,
     skipFounderFinder,
     findEmail,
@@ -167,6 +172,7 @@ export async function createFilteredPipelineJob({
     if (campaignId) payload.campaignId = campaignId;
     if (autoInstantly) payload.autoInstantly = autoInstantly;
     if (metaAds) payload.metaAds = metaAds;
+    if (storeQualify) payload.storeQualify = { enabled: true };
     if (typeof findFounder === 'boolean') payload.findFounder = String(findFounder);
     if (typeof skipFounderFinder === 'boolean') payload.skipFounderFinder = String(skipFounderFinder);
     if (typeof findEmail === 'boolean') payload.findEmail = String(findEmail);
@@ -217,6 +223,7 @@ export async function createPipelineJob({
     campaignId,
     autoInstantly,
     metaAds,
+    storeQualify,
     findFounder,
     skipFounderFinder,
     findEmail,
@@ -255,6 +262,9 @@ export async function createPipelineJob({
     }
     if (metaAds) {
         formData.append("metaAds", JSON.stringify(metaAds));
+    }
+    if (storeQualify) {
+        formData.append("storeQualify", JSON.stringify({ enabled: true }));
     }
     // Processing options
     if (typeof findFounder === 'boolean') {

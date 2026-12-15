@@ -3,6 +3,7 @@
  */
 
 import { metaAdsJobState } from '../../enrichment/metaAdsOptions.js';
+import { storeQualifyJobState } from '../../enrichment/storeQualifyOptions.js';
 import { pool } from '../../config/db.js';
 import { normalizeDomain } from '../../utils/domain.js';
 import { parse as csvParse } from 'csv-parse/sync';
@@ -111,7 +112,9 @@ export function jobRowToState(row) {
             : null,
         autoInstantlyStats: options.autoInstantlyStats || null,
         // Meta ad count (Pipeline tab card): config + running tally.
-        metaAds: metaAdsJobState(options)
+        metaAds: metaAdsJobState(options),
+        // Store qualification (Pipeline tab card): running tally.
+        storeQualify: storeQualifyJobState(options)
     };
 }
 
@@ -518,7 +521,9 @@ export async function listJobOverviewsForClient(agencyId, clientId, limit = 50) 
                     ),
                     'autoInstantlyStats', options->'autoInstantlyStats',
                     'metaAds', options->'metaAds',
-                    'metaAdsStats', options->'metaAdsStats'
+                    'metaAdsStats', options->'metaAdsStats',
+                    'storeQualify', options->'storeQualify',
+                    'storeQualifyStats', options->'storeQualifyStats'
                 )) AS options,
                 (SELECT COALESCE(
                     jsonb_object_agg(s.key, jsonb_build_object('status', s.value->'status', 'error', s.value->'error')),

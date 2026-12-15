@@ -50,6 +50,7 @@ import {
     PipelineStageState,
     type MetaAdsConfig,
     type MetaAdsJobState,
+    type StoreQualifyJobState,
 } from "@/lib/pipeline/types";
 import {
     isCreditExhaustionText,
@@ -61,7 +62,7 @@ import { CopyableId } from "@/components/copyable-id";
 import { InstantlyCleanupSettings } from "@/components/instantly-cleanup-settings";
 import { InstantlyPollSettings } from "@/components/instantly-poll-settings";
 import { InstantlyRefillSettings } from "@/components/instantly-refill-settings";
-import { buildInstantlyCardModel, buildMetaAdsCardModel, buildStageCardModel, formatStageCost, type StageCardModel } from "@/lib/pipeline/stageCardModel";
+import { buildInstantlyCardModel, buildMetaAdsCardModel, buildStageCardModel, buildStoreQualifyCardModel, formatStageCost, type StageCardModel } from "@/lib/pipeline/stageCardModel";
 import { useConfirm } from "@/components/confirm-dialog";
 import { LeadActivityFilterRow } from "@/components/lead-activity-filter-row";
 import { AppMultiSelect, AppSelect } from "@/components/app-select";
@@ -2003,6 +2004,8 @@ export default function ClientPage() {
     const [skipEmailFinder, setSkipEmailFinder] = useState(false);
     // Meta ad count (Context.dev scrape of the Ad Library), chosen per run.
     const [metaAdsEnabled, setMetaAdsEnabled] = useState(false);
+    // Judge each store before founder lookup; non-consumer stores are skipped.
+    const [storeQualifyEnabled, setStoreQualifyEnabled] = useState(false);
     const [metaAdsOnly, setMetaAdsOnly] = useState(false);
     const [metaAdsGate, setMetaAdsGate] = useState(false);
     const [metaAdsMin, setMetaAdsMin] = useState("1");
@@ -3122,12 +3125,19 @@ export default function ClientPage() {
         const stageOrder = resolveStageOrder(jobState);
         // The Meta ad count is a stage of its own (job options, not jobs.stages).
         const meta = jobState.metaAds;
-        const stageWeight = 100 / (stageOrder.length + (meta ? 1 : 0));
+        // So is the store check.
+        const qualify = jobState.storeQualify;
+        const stageWeight = 100 / (stageOrder.length + (meta ? 1 : 0) + (qualify ? 1 : 0));
         const dedupedTotal = deriveDedupedDomainBaseline(jobState);
         let percent = 0;
 
         if (meta) {
             const checked = meta.counted + meta.reused + meta.errors;
+            const total = jobState.dedupeStats?.processable ?? dedupedTotal;
+            if (total && total > 0) percent += stageWeight * Math.min(1, checked / total);
+        }
+        if (qualify) {
+            const checked = qualify.qualified + qualify.notQualified + qualify.errors;
             const total = jobState.dedupeStats?.processable ?? dedupedTotal;
             if (total && total > 0) percent += stageWeight * Math.min(1, checked / total);
         }
@@ -4283,6 +4293,9 @@ export default function ClientPage() {
             // The API already sends the card state (server metaAdsJobState).
             metaAds: data.metaAds && typeof data.metaAds === "object"
                 ? (data.metaAds as MetaAdsJobState)
+                : null,
+            storeQualify: data.storeQualify && typeof data.storeQualify === "object"
+                ? (data.storeQualify as StoreQualifyJobState)
                 : null,
         };
     }, [normalizeStages]);
@@ -6304,6 +6317,7 @@ export default function ClientPage() {
                 campaignId: selectedCampaignId || undefined,
                 autoInstantly: autoInstantlyEnabled && autoInstantlyConfig ? autoInstantlyConfig : undefined,
                 metaAds: buildMetaAdsConfig(),
+                storeQualify: storeQualifyEnabled && !(metaAdsEnabled && metaAdsOnly),
                 findFounder,
                 skipFounderFinder,
                 findEmail,
@@ -6395,6 +6409,7 @@ export default function ClientPage() {
                 pipelineMode,
                 dedupeStrategy: effectiveDedupeStrategy,
                 metaAds: buildMetaAdsConfig(),
+                storeQualify: storeQualifyEnabled && !(metaAdsEnabled && metaAdsOnly),
                 campaignId: selectedCampaignId || undefined,
                 findFounder,
                 skipFounderFinder,
@@ -11379,12 +11394,21 @@ export default function ClientPage() {
                                             });
                                             const eta = model.tone === 'running' ? stageEtas[stageKey] : undefined;
                                             const card = renderStageCard(stageKey, STAGE_METADATA[stageKey].title, model, eta);
-                                            // Meta ads runs right after domain prep (before founders when it gates).
-                                            if (stageKey !== 'domainPrep' || !jobState.metaAds) return card;
+                                            // The store check and Meta ads run right after domain prep
+                                            // (the store check first; Meta ads before founders when it gates).
+                                            if (stageKey !== 'domainPrep' || (!jobState.metaAds && !jobState.storeQualify)) return card;
                                             return (
                                                 <Fragment key={stageKey}>
                                                     {card}
-                                                    {renderStageCard(
+                                                    {jobState.storeQualify && renderStageCard(
+                                                        'storeQualify',
+                                                        'Store check',
+                                                        buildStoreQualifyCardModel(jobState.storeQualify, jobState, {
+                                                            total: jobState.dedupeStats?.processable ?? null,
+                                                            upstreamTitle: STAGE_METADATA.domainPrep.title,
+                                                        }),
+                                                    )}
+                                                    {jobState.metaAds && renderStageCard(
                                                         'metaAds',
                                                         jobState.metaAds.only ? 'Meta ads (only)' : 'Meta ads',
                                                         buildMetaAdsCardModel(jobState.metaAds, jobState, {
@@ -13755,6 +13779,35 @@ export default function ClientPage() {
                                                 : 'Deduplication is scoped to this client.'}
                                         </span>
                                     </label>
+                                    )}
+
+                                    {!(metaAdsEnabled && metaAdsOnly) && (
+                                    <div style={{
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.75rem',
+                                        padding: '1rem',
+                                        background: 'var(--app-surface-3)',
+                                        borderRadius: '8px',
+                                        border: '1px solid var(--app-border)'
+                                    }}>
+                                        <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', cursor: 'pointer', padding: '0.5rem' }}>
+                                            <input
+                                                type="checkbox"
+                                                checked={storeQualifyEnabled}
+                                                onChange={(e) => setStoreQualifyEnabled(e.target.checked)}
+                                                style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: 'var(--app-info-solid)', flexShrink: 0, marginTop: '0.2rem' }}
+                                            />
+                                            <div style={{ flex: 1 }}>
+                                                <div style={{ fontWeight: 500, color: 'var(--app-text)' }}>
+                                                    Check each store first
+                                                </div>
+                                                <div style={{ fontSize: '0.8rem', color: 'var(--app-text-muted)', marginTop: '0.15rem' }}>
+                                                    Reads each store&apos;s product feed (or its homepage) before founder lookup and skips stores that are not direct-to-consumer online stores. Skipped stores get no founder, email or personalization. A store that can&apos;t be read is never skipped; verdicts from the last 90 days are reused.
+                                                </div>
+                                            </div>
+                                        </label>
+                                    </div>
                                     )}
 
                                     <div style={{

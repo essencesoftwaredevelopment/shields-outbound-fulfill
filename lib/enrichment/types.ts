@@ -33,6 +33,11 @@ export type ChildBatchInput = {
    * replaces them. Missing (children planned before this existed) = 'off'.
    */
   metaAdsMode?: MetaAdsMode;
+  /**
+   * Judge each store before founder lookup and skip the ones that are not
+   * direct-to-consumer stores (server/src/enrichment/stages/qualifyBatch.js).
+   */
+  storeQualify?: boolean;
 };
 
 export type MetaAdsMode = 'off' | 'parallel' | 'gate' | 'only';

@@ -86,6 +86,7 @@ export async function enrichmentParentWorkflow(input: ParentWorkflowInput) {
           pipelineMode: plan.pipelineMode,
           resumeStagesOnly: batch.resumeStagesOnly,
           metaAdsMode: plan.metaAdsMode ?? 'off',
+          storeQualify: plan.storeQualify === true,
           completionToken: completionHook.token,
         };
       };
@@ -274,6 +275,7 @@ async function prepareBatchPlanStep(input: ParentWorkflowInput) {
   return {
     pipelineMode: ctx.pipelineMode,
     metaAdsMode: enrichment.metaAdsModeFromOptions(ctx.options) as MetaAdsMode,
+    storeQualify: enrichment.storeQualifyEnabled(ctx.options),
     batchSize,
     waveConcurrency,
     batches: buildBatchLists(pendingDomains, resumeStageDomains, batchSize),

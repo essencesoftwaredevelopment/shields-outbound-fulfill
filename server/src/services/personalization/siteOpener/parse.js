@@ -118,7 +118,7 @@ function lines(el) {
 }
 
 /** Copy lines only: headings and real sentences, no interface text or prices, no repeats. */
-function copyLines(rawLines) {
+export function copyLines(rawLines) {
     const seen = new Set();
     const out = [];
     for (const l of rawLines) {
@@ -136,7 +136,7 @@ function copyLines(rawLines) {
 }
 
 /** Fit lines into a budget, dropping the shortest non-heading lines first, keeping page order. */
-function fit(copy, maxChars) {
+export function fit(copy, maxChars) {
     let kept = copy.map((text, i) => ({ text, i }));
     const size = () => kept.reduce((s, x) => s + x.text.length + 1, 0);
     if (size() <= maxChars) return copy.join('\n');

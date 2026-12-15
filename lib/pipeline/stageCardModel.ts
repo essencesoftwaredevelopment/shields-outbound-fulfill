@@ -1,4 +1,4 @@
-import type { AutoInstantlyJobState, MetaAdsJobState, PipelineJob, PipelineStageKey, PipelineStageState } from "@/lib/pipeline/types";
+import type { AutoInstantlyJobState, MetaAdsJobState, PipelineJob, PipelineStageKey, PipelineStageState, StoreQualifyJobState } from "@/lib/pipeline/types";
 
 /**
  * What a Pipeline-tab stage card shows. Every card has the same anatomy — one
@@ -363,6 +363,58 @@ export function buildMetaAdsCardModel(
   return {
     ...base,
     ...withAds,
+    tone: job.paused ? "pending" : "running",
+    chip: job.paused ? "Paused" : "Running",
+    detail,
+  };
+}
+
+/**
+ * "Store check" card: each store judged before founder lookup (product feed,
+ * else homepage, else Context.dev, then one Decisions API predicate). Hero =
+ * stores that qualified. A store that could not be read is never skipped.
+ */
+export function buildStoreQualifyCardModel(
+  qualify: StoreQualifyJobState,
+  job: Pick<PipelineJob, "status" | "paused">,
+  opts: { total?: number | null; upstreamTitle?: string | null } = {},
+): StageCardModel {
+  const done = qualify.qualified + qualify.notQualified + qualify.errors;
+  const total = opts.total && opts.total > 0 ? opts.total : null;
+  const parts = [
+    total ? `${fmt(Math.min(done, total))} of ${fmt(total)} checked` : `${fmt(done)} checked`,
+    `${fmt(qualify.notQualified)} skipped (not a consumer store)`,
+  ];
+  if (qualify.errors > 0) parts.push(`${fmt(qualify.errors)} unreadable (kept)`);
+  if (qualify.fromContextDev > 0) parts.push(`${fmt(qualify.fromContextDev)} via Context.dev`);
+  if (qualify.rateLimited > 0) parts.push(`${fmt(qualify.rateLimited)} rate-limit waits`);
+  const detail = parts.join(" · ");
+  const base: StageCardModel = {
+    tone: "pending",
+    chip: "Pending",
+    hero: null,
+    heroLabel: "",
+    detail: opts.upstreamTitle ? `Waiting for ${opts.upstreamTitle}` : "Queued",
+    cost: null,
+    creditExhausted: false,
+  };
+  const hero = { hero: qualify.qualified, heroLabel: "Qualified" };
+  const active = job.status === "running" || job.status === "queued";
+
+  if (job.status === "completed" || (!active && done > 0)) {
+    const allFailed = done > 0 && qualify.errors === done;
+    return {
+      ...base,
+      ...hero,
+      tone: allFailed ? "error" : "completed",
+      chip: allFailed ? "Failed" : "Completed",
+      detail: allFailed && qualify.lastError ? `${detail} — ${qualify.lastError.slice(0, 120)}` : detail,
+    };
+  }
+  if (done === 0) return base;
+  return {
+    ...base,
+    ...hero,
     tone: job.paused ? "pending" : "running",
     chip: job.paused ? "Paused" : "Running",
     detail,

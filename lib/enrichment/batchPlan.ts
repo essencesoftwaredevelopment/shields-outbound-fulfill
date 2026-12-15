@@ -114,6 +114,7 @@ export type BatchPlan = {
   batches: PlannedBatch[];
   pipelineMode: PipelineMode;
   metaAdsMode?: MetaAdsMode;
+  storeQualify?: boolean;
   batchSize: number;
   waveConcurrency: number;
 };

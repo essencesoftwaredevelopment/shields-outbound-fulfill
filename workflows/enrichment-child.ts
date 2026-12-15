@@ -105,6 +105,11 @@ export async function enrichmentChildWorkflow(input: ChildBatchInput) {
         auditSignals: auditSummary?.stats?.signals ?? 0,
       };
     }
+    // Store qualification runs first: stores it skips cost nothing further,
+    // not even a Meta ad count. Resume batches already had theirs.
+    if (input.storeQualify && !input.resumeStagesOnly) {
+      await qualifyStep(input);
+    }
     if (metaAdsMode === 'gate') {
       await metaAdsStep(input);
     }
@@ -245,6 +250,18 @@ async function metaAdsStep(input: ChildBatchInput) {
   });
 }
 
+/** Judge the batch's stores; ones that are not direct-to-consumer stores are skipped. */
+async function qualifyStep(input: ChildBatchInput) {
+  'use step';
+
+  const enrichment = await loadEnrichment();
+  const ctx = await enrichment.hydrateJobContext(input.jobId, input.agencyId);
+  await enrichment.assertJobActive(input.jobId, input.agencyId);
+  return enrichment.runQualifyBatch(ctx, input.batchDomains, {
+    batchIndex: input.batchIndex,
+  });
+}
+
 async function emailsStep(input: ChildBatchInput) {
   'use step';
 
@@ -353,6 +370,8 @@ foundersStep.maxRetries = 2;
 // Domains this job already counted drop out (job_domains.meta_ads_status), so
 // a retry only scrapes what's left.
 metaAdsStep.maxRetries = 2;
+// Same for qualification (job_domains.qualify_status).
+qualifyStep.maxRetries = 2;
 emailsStep.maxRetries = 2;
 verificationStep.maxRetries = 2;
 personalizationStep.maxRetries = 2;

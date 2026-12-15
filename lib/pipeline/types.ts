@@ -123,6 +123,8 @@ export interface PipelineJob {
     autoInstantly?: AutoInstantlyJobState | null;
     /** Meta ad count (jobs.options.metaAds + metaAdsStats); null when off. */
     metaAds?: MetaAdsJobState | null;
+    /** Store qualification (jobs.options.storeQualify + storeQualifyStats); null when off. */
+    storeQualify?: StoreQualifyJobState | null;
     activityMessage?: string | null;
     activityUpdatedAt?: string | null;
     timingTotals?: Record<string, { count: number; totalMs: number; totalRows: number; maxMs: number }>;
@@ -259,6 +261,27 @@ export type MetaAdsJobState = {
     withAds: number;
     errors: number;
     gated: number;
+    credits: number;
+    lastError: string | null;
+};
+
+/** Pipeline card: store qualification running tally. */
+export type StoreQualifyJobState = {
+    /** Stores fetched and judged this run. */
+    checked: number;
+    /** Stores whose earlier verdict was reused. */
+    reused: number;
+    qualified: number;
+    notQualified: number;
+    /** Stores that could not be read or judged; these are never skipped. */
+    errors: number;
+    /** Stores skipped before founder lookup. */
+    gated: number;
+    fromProducts: number;
+    fromHomepage: number;
+    fromContextDev: number;
+    /** 429 answers from stores that were waited out and retried. */
+    rateLimited: number;
     credits: number;
     lastError: string | null;
 };

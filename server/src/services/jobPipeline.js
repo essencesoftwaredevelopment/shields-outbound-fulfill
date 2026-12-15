@@ -1,4 +1,5 @@
 import { metaAdsJobState } from '../enrichment/metaAdsOptions.js';
+import { storeQualifyJobState } from '../enrichment/storeQualifyOptions.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -412,6 +413,8 @@ async function createJobRecord(fileBuffer, originalName, apiKeys, uid, clientId,
         ...(options.autoInstantly ? { autoInstantly: options.autoInstantly } : {}),
         // Meta ad count (enrichment/stages/metaAdsBatch.js).
         ...(options.metaAds ? { metaAds: options.metaAds } : {}),
+        // Store qualification before founder lookup (enrichment/stages/qualifyBatch.js).
+        ...(options.storeQualify ? { storeQualify: options.storeQualify } : {}),
         initialStages: stages
     };
 
@@ -461,6 +464,7 @@ async function createJobRecord(fileBuffer, originalName, apiKeys, uid, clientId,
         emailVerificationProvider: options.emailVerificationProvider || 'trykitt',
         columnMapping: options.columnMapping || { domain: 'domain', founder: '', email: '' },
         metaAds: options.metaAds || null,
+        storeQualify: options.storeQualify || null,
         cost: 0,
         stages,
         paths: {},
@@ -1680,6 +1684,7 @@ function serializeJob(job) {
         productPromptProducts: Number.isFinite(job.productPromptProducts) ? job.productPromptProducts : 3,
         skipDomainCheck: !!job.skipDomainCheck,
         metaAds: metaAdsJobState({ metaAds: job.metaAds }),
+        storeQualify: storeQualifyJobState({ storeQualify: job.storeQualify }),
         timingTotals: job.timingTotals || {},
         timingLog: job.timingLog || []
     };

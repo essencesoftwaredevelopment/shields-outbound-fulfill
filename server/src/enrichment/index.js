@@ -38,6 +38,8 @@ export { runInstantlyAutoAddBatch, retryFailedAutoAdds } from './stages/instantl
 export { runPersonalizationBatch } from './stages/personalizationBatch.js';
 export { runMetaAdsBatch } from './stages/metaAdsBatch.js';
 export { metaAdsModeFromOptions } from './metaAdsOptions.js';
+export { runQualifyBatch } from './stages/qualifyBatch.js';
+export { storeQualifyEnabled } from './storeQualifyOptions.js';
 export {
     createStageLogger,
     persistStageProgress,

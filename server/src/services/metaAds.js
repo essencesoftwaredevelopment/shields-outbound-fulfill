@@ -67,26 +67,26 @@ function contextDevError(message, { status = null, code = null, retryable = fals
 }
 
 /**
- * One scrape. Resolves `{ activeAds, credits }`; throws an error tagged
- * `retryable` (rate limit, timeout, outage, unreadable page) or `fatal`
- * (invalid key, out of credits).
+ * One Context.dev scrape of a page as markdown. Resolves `{ markdown, credits }`;
+ * throws an error tagged `retryable` (rate limit, timeout, outage, page not
+ * scraped) or `fatal` (invalid key, out of credits). A page-level failure
+ * carries the credits it still cost on `err.credits`.
  *
- * @param {string} domain
- * @param {string} apiKey
+ * @param {{ url: string, apiKey: string, waitForMs?: number, includeLinks?: boolean, tag?: string }} args
  */
-export async function fetchActiveAdCount(domain, apiKey) {
+export async function scrapeMarkdown({ url, apiKey, waitForMs = PAGE_WAIT_MS, includeLinks = false, tag = 'scrape' }) {
     let response;
     try {
         response = await axios.post(
             CONTEXT_DEV_SCRAPE_ENDPOINT,
             {
-                url: buildAdLibraryUrl(domain),
+                url,
                 formats: { markdown: true },
-                markdownParams: { includeLinks: false },
+                markdownParams: { includeLinks },
                 maxAgeMs: 0,
-                sharedParams: { waitFor: PAGE_WAIT_MS },
+                sharedParams: { waitFor: waitForMs },
                 timeoutOpts: { milliseconds: REQUEST_DEADLINE_MS, behavior: 'fail' },
-                tags: ['meta-ad-count']
+                tags: [tag]
             },
             {
                 headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -143,6 +143,22 @@ export async function fetchActiveAdCount(domain, apiKey) {
         );
     }
     const markdown = typeof data?.markdown === 'string' ? data.markdown : data?.markdown?.data;
+    return { markdown: String(markdown || ''), credits };
+}
+
+/**
+ * One Ad Library count. Resolves `{ activeAds, credits }`; throws like
+ * scrapeMarkdown, plus a retryable error when the page shows no result count.
+ *
+ * @param {string} domain
+ * @param {string} apiKey
+ */
+export async function fetchActiveAdCount(domain, apiKey) {
+    const { markdown, credits } = await scrapeMarkdown({
+        url: buildAdLibraryUrl(domain),
+        apiKey,
+        tag: 'meta-ad-count'
+    });
     const activeAds = parseActiveAdCount(markdown);
     if (activeAds === null) {
         throw Object.assign(

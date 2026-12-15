@@ -1,4 +1,4 @@
-import type { AutoInstantlyJobState, MetaAdsJobState } from "@/lib/pipeline/types";
+import type { AutoInstantlyJobState, MetaAdsJobState, StoreQualifyJobState } from "@/lib/pipeline/types";
 /**
  * Realtime `jobs` row → page job state. Pure so it can be unit-tested away from
  * the Supabase client (the hook in lib/hooks/useJobRealtime.ts re-exports it).
@@ -80,6 +80,31 @@ export function metaAdsFromOptions(options: Record<string, unknown>): MetaAdsJob
     };
 }
 
+/**
+ * Store qualification tally from job options. Mirrors the server's
+ * storeQualifyJobState (server/src/enrichment/storeQualifyOptions.js). null when off.
+ */
+export function storeQualifyFromOptions(options: Record<string, unknown>): StoreQualifyJobState | null {
+    const config = options.storeQualify as Record<string, unknown> | null | undefined;
+    if (!config || typeof config !== "object" || config.enabled !== true) return null;
+    const stats = (options.storeQualifyStats || {}) as Record<string, unknown>;
+    const count = (value: unknown) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+    return {
+        checked: count(stats.checked),
+        reused: count(stats.reused),
+        qualified: count(stats.qualified),
+        notQualified: count(stats.notQualified),
+        errors: count(stats.errors),
+        gated: count(stats.gated),
+        fromProducts: count(stats.fromProducts),
+        fromHomepage: count(stats.fromHomepage),
+        fromContextDev: count(stats.fromContextDev),
+        rateLimited: count(stats.rateLimited),
+        credits: count(stats.credits),
+        lastError: typeof stats.lastError === "string" && stats.lastError ? stats.lastError : null,
+    };
+}
+
 /** Option-derived job fields; only emitted when the payload actually carried `options`. */
 function optionsToJobState(options: Record<string, unknown>) {
     // Prefer explicit options.pipelineMode. Do not infer shopping_audit from stage
@@ -103,6 +128,7 @@ function optionsToJobState(options: Record<string, unknown>) {
         activityUpdatedAt: typeof options.activityUpdatedAt === 'string' ? options.activityUpdatedAt : null,
         autoInstantly: autoInstantlyFromOptions(options),
         metaAds: metaAdsFromOptions(options),
+        storeQualify: storeQualifyFromOptions(options),
     };
 }
 

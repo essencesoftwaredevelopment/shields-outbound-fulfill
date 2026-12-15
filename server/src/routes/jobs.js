@@ -53,6 +53,7 @@ import { dispatchEnrichmentJob } from '../enrichment/dispatch.js';
 import { clearWorkflowRunId, forceCompleteJob } from '../enrichment/persist.js';
 import { resolveExecutionRunner } from '../enrichment/executionRunner.js';
 import { sanitizeMetaAdsInput } from '../enrichment/metaAdsOptions.js';
+import { sanitizeStoreQualifyInput } from '../enrichment/storeQualifyOptions.js';
 import { queryFilteredLeadSeedRows } from './leads.js';
 
 async function enrichJobWithQueueRuntime(jobState, jobId) {
@@ -583,6 +584,13 @@ router.post('/jobs', uploadFields, async (req, res) => {
             }
         }
 
+        // Store qualification (stages/qualifyBatch.js): judges each store before
+        // founder lookup. Ads-only runs have no lead stage to protect.
+        const storeQualify = adsOnly ? null : sanitizeStoreQualifyInput(req.body?.storeQualify);
+        if (storeQualify && resolveExecutionRunner({ settings }) !== 'vercel') {
+            return res.status(400).json({ error: 'Store qualification runs on the Vercel workflow runner, which is off for this agency.' });
+        }
+
         if (!adsOnly && (!apiKeys.openai || !apiKeys.serper)) {
             return res.status(400).json({ error: 'Missing required API keys (OpenAI, Serper) in agency settings.' });
         }
@@ -662,6 +670,7 @@ router.post('/jobs', uploadFields, async (req, res) => {
         const job = await createJobRecord(file?.buffer || null, jobFileName, apiKeys, uid, clientSlug, dedupeStrategy, {
             autoInstantly,
             metaAds,
+            storeQualify,
             skipFounderFinder,
             skipEmailFinder,
             skipVerification,
