@@ -3,7 +3,6 @@ import { storeQualifyJobState } from '../enrichment/storeQualifyOptions.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { promises as dns } from 'dns';
 import { env } from '../config/env.js';
 import { logTimestamp } from '../utils/logTimestamp.js';
 import { DEFAULT_PRICING, loadPricing, computeJobCost, normalizeStageSummary } from '../utils/pricing.js';
@@ -72,10 +71,10 @@ const SQL_UPDATE_INTERVAL = 5;
 const SQL_MIN_INTERVAL_MS = 2000;
 const REALTIME_STAGE_MIN_INTERVAL_MS = 500;
 import {
-    DNS_QUERY_TIMEOUT_MS,
     DNS_CHECK_CONCURRENCY,
     shouldUpsertInitialDomains
 } from '../enrichment/domainPrepConfig.js';
+import { checkDomainDns } from '../enrichment/dnsCheck.js';
 const PLACEHOLDER_CONTACT_MAX_DOMAINS = Math.max(
     0,
     parseInt(process.env.PLACEHOLDER_CONTACT_MAX_DOMAINS || '5000', 10)
@@ -1505,66 +1504,6 @@ async function dedupeDomainsCsv(inputPath, domainColumn = 'domain') {
     await new Promise((resolve) => writer.on('finish', resolve));
 
     return { path: dedupPath, removedDuplicates, totalRows, uniqueRows: rows.length };
-}
-
-function withTimeout(promise, timeoutMs) {
-    return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-            const err = new Error(`DNS lookup timeout after ${timeoutMs}ms`);
-            err.code = 'DNS_TIMEOUT';
-            reject(err);
-        }, timeoutMs);
-
-        promise.then(
-            (value) => {
-                clearTimeout(timeout);
-                resolve(value);
-            },
-            (error) => {
-                clearTimeout(timeout);
-                reject(error);
-            }
-        );
-    });
-}
-
-function isDnsMiss(error) {
-    const code = String(error?.code || '').toUpperCase();
-    return (
-        code === 'ENOTFOUND'
-        || code === 'ENODATA'
-        || code === 'ENONAME'
-        || code === 'EAI_NONAME'
-        || code === 'NXDOMAIN'
-        || code === 'NOTFOUND'
-        || code === 'NODATA'
-    );
-}
-
-async function checkDomainDns(domain) {
-    const lookups = [
-        dns.resolve4(domain),
-        dns.resolve6(domain),
-        dns.resolveCname(domain),
-        dns.resolveMx(domain)
-    ].map((lookup) => withTimeout(lookup, DNS_QUERY_TIMEOUT_MS));
-
-    const settled = await Promise.allSettled(lookups);
-    const hasAnyRecord = settled.some(
-        (result) => result.status === 'fulfilled' && Array.isArray(result.value) && result.value.length > 0
-    );
-    if (hasAnyRecord) {
-        return { domain, status: 'live' };
-    }
-
-    const errors = settled
-        .filter((result) => result.status === 'rejected')
-        .map((result) => result.reason);
-    if (errors.length > 0 && errors.every((error) => isDnsMiss(error))) {
-        return { domain, status: 'dead' };
-    }
-
-    return { domain, status: 'unknown' };
 }
 
 async function mapWithConcurrency(items, concurrency, worker) {

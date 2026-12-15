@@ -1,4 +1,3 @@
-import { promises as dns } from 'dns';
 import { mapWithConcurrency } from '../lib/concurrency.js';
 import { pool } from '../config/db.js';
 import { filterJobDomainsForDedupe } from '../services/leads.js';
@@ -14,13 +13,13 @@ import { isShoppingAuditJob } from '../services/shoppingAudit/index.js';
 import { createDebouncedAsync } from '../lib/singleFlight.js';
 import { env } from '../config/env.js';
 import {
-    DNS_QUERY_TIMEOUT_MS,
     DNS_CHECK_CONCURRENCY,
     DNS_RECHECK_CONCURRENCY,
     DNS_RECHECK_BUDGET_MS,
     shouldUpsertInitialDomains
 } from './domainPrepConfig.js';
 import { createDnsResultWriter } from './dnsResultWriter.js';
+import { checkDomainDns } from './dnsCheck.js';
 
 if (env.PGPOOL_MAX <= 10 && DNS_CHECK_CONCURRENCY > 50) {
     console.warn(
@@ -32,61 +31,6 @@ const PLACEHOLDER_CONTACT_MAX_DOMAINS = Math.max(
     0,
     parseInt(process.env.PLACEHOLDER_CONTACT_MAX_DOMAINS || '5000', 10)
 );
-
-function withTimeout(promise, timeoutMs) {
-    return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-            const err = new Error(`DNS lookup timeout after ${timeoutMs}ms`);
-            err.code = 'DNS_TIMEOUT';
-            reject(err);
-        }, timeoutMs);
-        promise.then(
-            (value) => { clearTimeout(timeout); resolve(value); },
-            (error) => { clearTimeout(timeout); reject(error); }
-        );
-    });
-}
-
-function isDnsMiss(error) {
-    const code = String(error?.code || '').toUpperCase();
-    return ['ENOTFOUND', 'ENODATA', 'ENONAME', 'EAI_NONAME', 'NXDOMAIN', 'NOTFOUND', 'NODATA'].includes(code);
-}
-
-async function checkDomainDns(domain) {
-    const lookups = [
-        dns.resolve4(domain),
-        dns.resolve6(domain),
-        dns.resolveCname(domain),
-        dns.resolveMx(domain)
-    ].map((lookup) => withTimeout(lookup, DNS_QUERY_TIMEOUT_MS));
-
-    const settled = await Promise.allSettled(lookups);
-    const hasAnyRecord = settled.some(
-        (result) => result.status === 'fulfilled' && Array.isArray(result.value) && result.value.length > 0
-    );
-    if (hasAnyRecord) return { domain, status: 'live' };
-
-    const errors = settled.filter((r) => r.status === 'rejected').map((r) => r.reason);
-    if (errors.length > 0 && errors.every(isDnsMiss)) return { domain, status: 'dead' };
-    return { domain, status: 'unknown', codes: errors.map((e) => String(e?.code || 'ERR')) };
-}
-
-/**
- * Second opinion for an `unknown`: repeat the record lookups (now at low
- * concurrency), then ask the OS resolver (getaddrinfo), which answers for most
- * domains the c-ares burst failed on. Still unknown only when both disagree.
- */
-async function recheckDomainDns(domain) {
-    const retry = await checkDomainDns(domain);
-    if (retry.status !== 'unknown') return retry;
-    try {
-        const addresses = await withTimeout(dns.lookup(domain, { all: true }), DNS_QUERY_TIMEOUT_MS * 2);
-        if (Array.isArray(addresses) && addresses.length > 0) return { domain, status: 'live' };
-    } catch {
-        // Fall through: keep the retry's error codes for the log.
-    }
-    return retry;
-}
 
 function tallyCodes(results) {
     const tally = {};
@@ -210,22 +154,44 @@ async function dnsFilterDomains(jobId, agencyId, onProgress) {
         }
     );
 
+    let leftUnchecked = 0;
     if (firstUnknown.length) {
-        // Time-boxed: past the budget, the rest keep `unknown` (still processed).
+        // Past the budget, leave the rest with no DNS cell. Saving the failed
+        // first pass as "unknown" is what marked 26k live stores unknown.
         const deadline = Date.now() + DNS_RECHECK_BUDGET_MS;
+        let recheckedCount = 0;
         const rechecked = await mapWithConcurrency(firstUnknown, DNS_RECHECK_CONCURRENCY, async (r) => {
-            const result = Date.now() < deadline ? await recheckDomainDns(r.domain) : r;
+            if (Date.now() >= deadline) {
+                leftUnchecked += 1;
+                return null;
+            }
+            const result = await checkDomainDns(r.domain);
             await writer.add(result);
+            recheckedCount += 1;
+            if (recheckedCount % 25 === 0) {
+                await setJobActivity(
+                    jobId,
+                    agencyId,
+                    `Rechecking DNS… ${recheckedCount.toLocaleString()} / ${firstUnknown.length.toLocaleString()}`
+                );
+            }
             return result;
         });
         const stillUnknown = rechecked.filter((r) => r?.status === 'unknown');
         console.log(
-            `[domainPrep] job ${jobId}: rechecked ${firstUnknown.length} unknown domain(s); `
-            + `${firstUnknown.length - stillUnknown.length} resolved`
+            `[domainPrep] job ${jobId}: rechecked ${recheckedCount} of ${firstUnknown.length} unknown domain(s); `
+            + `${recheckedCount - stillUnknown.length} resolved`
             + (stillUnknown.length ? `, ${stillUnknown.length} still unknown ${JSON.stringify(tallyCodes(stillUnknown))}` : '')
+            + (leftUnchecked ? `, ${leftUnchecked} left unchecked` : '')
         );
     }
     await writer.close();
+
+    if (leftUnchecked > 0) {
+        const err = new Error(`DNS recheck stopped with ${leftUnchecked} domains still unchecked`);
+        err.code = 'DNS_CHECK_INCOMPLETE';
+        throw err;
+    }
 
     if (flushProgress) {
         await flushProgress(uniqueDomains.length, uniqueDomains.length);
