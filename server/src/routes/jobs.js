@@ -47,6 +47,7 @@ import {
 } from '../services/instantlyUpload.js';
 import { getOrCreateClient, getClientRowBySlug, resolveClientRow } from '../services/db/queries.js';
 import { pool } from '../config/db.js';
+import { jobHasNoLeads, listJobDomainRows } from '../services/db/jobDomainRows.js';
 import { runPersonalizerPipeline } from '../services/personalizerPipeline.js';
 import path from 'path';
 import { deleteQueueJob, enqueuePipelineJob, getQueueJob, getRunnerRecord, setQueueStatus, updateQueueControl } from '../services/jobQueue.js';
@@ -474,6 +475,16 @@ router.get('/jobs/:id/leads-preview', async (req, res) => {
             sortByCompleteness: true,
             ...options
         });
+        // A job that ran no founder or email stage has no leads: list its stores.
+        if (!result.total && scope === 'all' && await jobHasNoLeads(jobId)) {
+            return res.json(await listJobDomainRows(jobId, {
+                shoppingAudit,
+                metaAds: result.metaAds,
+                storeCheck,
+                limit: limit ?? 100,
+                offset
+            }));
+        }
 
         res.json(result);
     } catch (error) {
@@ -1150,11 +1161,15 @@ router.get('/jobs/:id/result', async (req, res) => {
         const shoppingAudit = await isShoppingAuditJobById(jobId);
         const metaAds = await jobRanMetaAds(jobId);
         const storeCheck = await jobRanStoreCheck(jobId);
-        const rows = await buildUnifiedRowsFromDb(
+        let rows = await buildUnifiedRowsFromDb(
             jobId,
             scopeParam === 'valid' ? 'valid' : 'all',
             { shoppingAudit, metaAds, storeCheck }
         );
+        // A job that ran no founder or email stage has no leads: list its stores.
+        if (!rows.length && scopeParam === 'all' && await jobHasNoLeads(jobId)) {
+            rows = (await listJobDomainRows(jobId, { shoppingAudit, metaAds, storeCheck })).rows;
+        }
         if (!rows.length) {
             return res.status(404).json({ error: 'No data to export.' });
         }
