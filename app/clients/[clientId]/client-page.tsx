@@ -13687,7 +13687,7 @@ export default function ClientPage() {
                                                             <span><strong style={{ color: 'var(--app-text)' }}>{filteredEnrichPreview.totalDomains.toLocaleString()}</strong> domains</span>
                                                             <span><strong style={{ color: 'var(--app-text)' }}>{filteredEnrichPreview.founderContacts.toLocaleString()}</strong> pipeline-eligible leads</span>
                                                             {filteredEnrichPreview.nonFounderContacts > 0 && (
-                                                                <span><strong style={{ color: 'var(--app-warn-text)' }}>{filteredEnrichPreview.nonFounderContacts.toLocaleString()}</strong> non-founder rows (stages skip these)</span>
+                                                                <span><strong style={{ color: 'var(--app-warn-text)' }}>{filteredEnrichPreview.nonFounderContacts.toLocaleString()}</strong> extra contacts at a store, not its main lead (not enriched)</span>
                                                             )}
                                                         </div>
                                                         <div style={{ display: 'flex', gap: '1.25rem', color: 'var(--app-text-muted)', flexWrap: 'wrap', paddingTop: '0.5rem', borderTop: '1px solid var(--app-border)' }}>
