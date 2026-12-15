@@ -2,18 +2,20 @@
  * Store qualification: is this domain a direct-to-consumer online store worth
  * spending founder, email and verification lookups on?
  *
- * One store → about 500 characters of signals → one Decisions API predicate.
- * The signals come from the first source that answers:
- *   1. /products.json   (Shopify's public product feed)
- *   2. the homepage     (plain GET, parsed in code)
- *   3. Context.dev      (homepage scraped as markdown; needs the agency's key)
+ * One store → up to 700 characters of signals → one Decisions API predicate.
+ * Two plain GETs per store, made together:
+ *   - /products.json  (Shopify's public product feed): what is sold, at what price
+ *   - the homepage    : language, currency, what the buttons ask for, WhatsApp links
+ * Either one alone is enough to judge. When neither can be read, Context.dev
+ * scrapes the homepage as markdown (needs the agency's key).
  * A store none of them can read is "unknown" (an error), never "not qualified".
- * The one verdict made without the model: a storefront its platform has closed.
+ * Clear-cut cases are decided by rules in code (RULES, ruleVerdict) without asking the model.
  *
  * 429s from a store are retried with backoff (Retry-After when the store sends
  * it). The Dec 2026 fetch spike showed blocks arrive per egress IP when one
  * instance fetches hundreds of stores at once, so callers keep concurrency low.
  */
+import { parse as parseHtml } from 'node-html-parser';
 import { parseHomepage, copyLines, fit } from './personalization/siteOpener/parse.js';
 import { scrapeMarkdown } from './metaAds.js';
 import { DECISIONS_URL, DECISIONS_MODEL, parseDecisionsResponse } from './founderGrounding.js';
@@ -29,7 +31,7 @@ const BACKOFF_BASE_MS = 2_000;
 const BACKOFF_MAX_MS = 20_000;
 
 /** What the predicate sees, in characters (the store line is extra). */
-export const SIGNAL_BUDGET = 500;
+export const SIGNAL_BUDGET = 700;
 /** A homepage with less than this to say goes to the next source. */
 const MIN_HOMEPAGE_SIGNAL_CHARS = 80;
 
@@ -43,7 +45,48 @@ const DECISIONS_TIMEOUT_MS = 20_000;
 const DECISIONS_MAX_ATTEMPTS = 3;
 
 export const QUALIFY_QUESTION = 'is_dtc_ecommerce_store';
-export const QUALIFY_PREDICATE = `Is this an online store whose main business is selling products directly to consumers (direct-to-consumer e-commerce)? True when shoppers can buy the store's products on the site. False when the site mainly sells to businesses or wholesale buyers, mainly offers services, bookings, software, courses or content, or is not really trading: a placeholder, password-locked, parked or empty store, or one whose products are only tests, samples or filler.`;
+export const QUALIFY_PREDICATE = `Is this an English-language online store whose main business is selling products directly to consumers, who buy on the site? Digital products count, and prices in any currency are fine. False when the site mainly sells to businesses or wholesale buyers, mainly offers services, bookings, courses or content, or is not really trading: a placeholder, parked or empty store, no prices listed, or only test, sample or filler products.`;
+
+/**
+ * Rules decided in code, before the model is asked. Each is a plain fact about
+ * the store that needs no judgement, so it gives the same answer every time.
+ */
+export const RULES = {
+    /** A store whose typical product costs this many US dollars or less is out. */
+    minTypicalPriceUsd: 5,
+    /** Sold over WhatsApp, not on the site: prices this high, with this many WhatsApp links, and this little copy. */
+    whatsappPriceUsd: 1000,
+    whatsappLinks: 3,
+    whatsappMaxWords: 100,
+    /** "Get in touch" is the main ask: a contact button this early, and this many contact links on the page. */
+    contactWithinFirstButtons: 3,
+    contactLinks: 3
+};
+
+/**
+ * The first rule the store breaks, as a sentence, or null when none applies
+ * and the model should judge.
+ *
+ * @param {{ products?: ReturnType<typeof productFacts>, home?: ReturnType<typeof homepageFacts> }} facts
+ * @returns {string | null}
+ */
+export function ruleVerdict({ products = null, home = null }) {
+    if (home?.locked) return 'the storefront is password-locked';
+    if (home?.language && !/^en/.test(home.language)) return `the site is not in English (language "${home.language}")`;
+    const typicalUsd = products?.typical != null && home?.usdPerUnit ? products.typical * home.usdPerUnit : null;
+    if (typicalUsd !== null && typicalUsd <= RULES.minTypicalPriceUsd) {
+        return `the typical product costs about ${money(typicalUsd)}, which is ${money(RULES.minTypicalPriceUsd)} or less`;
+    }
+    if (home && typicalUsd !== null && typicalUsd >= RULES.whatsappPriceUsd
+        && home.whatsapp >= RULES.whatsappLinks && home.words < RULES.whatsappMaxWords) {
+        return `high prices (typically about ${money(typicalUsd)}) with ${home.whatsapp} WhatsApp links and little copy: sold by message, not on the site`;
+    }
+    if (home && home.buttons.contact >= RULES.contactLinks
+        && home.buttons.first.slice(0, RULES.contactWithinFirstButtons).some((t) => CONTACT_BUTTON_RE.test(t))) {
+        return `the homepage's main ask is to get in touch (${home.buttons.contact} contact links, one among its first buttons)`;
+    }
+    return null;
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const jitter = (ms) => ms + Math.floor(Math.random() * 500);
@@ -109,11 +152,25 @@ function joinWithin(items, max, each = 60) {
     return out;
 }
 
+/** Rough USD value of one unit, for judging price level only (not for money). */
+const USD_PER_UNIT = {
+    USD: 1, EUR: 1.08, GBP: 1.27, CAD: 0.73, AUD: 0.66, NZD: 0.6, CHF: 1.13, SGD: 0.75, HKD: 0.13, AED: 0.27,
+    SAR: 0.27, ILS: 0.27, PLN: 0.25, CZK: 0.043, DKK: 0.145, SEK: 0.095, NOK: 0.093, RON: 0.22, HUF: 0.0028,
+    TRY: 0.03, INR: 0.012, PKR: 0.0036, JPY: 0.0067, CNY: 0.14, KRW: 0.00073, THB: 0.028, MYR: 0.22, IDR: 0.000062,
+    PHP: 0.017, VND: 0.00004, MXN: 0.055, BRL: 0.18, ARS: 0.001, CLP: 0.0011, COP: 0.00025, ZAR: 0.055, NGN: 0.00065
+};
+
+const money = (n) => `$${n < 10 ? Number(n.toFixed(2)) : Math.round(n)}`;
+const median = (values) => {
+    const sorted = [...values].sort((x, y) => x - y);
+    return sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : null;
+};
+
 /**
- * /products.json → signals, or null when it is not a product feed with at
- * least one product (not Shopify, feed switched off, empty store, HTML page).
+ * /products.json → facts, or null when it is not a product feed with at least
+ * one product (not Shopify, feed switched off, empty store, HTML page).
  */
-export function signalsFromProducts(json) {
+export function productFacts(json) {
     let items;
     try {
         items = JSON.parse(json)?.products;
@@ -121,33 +178,78 @@ export function signalsFromProducts(json) {
         return null;
     }
     if (!Array.isArray(items) || !items.length) return null;
-
     const variants = items.flatMap((p) => p.variants || []);
-    const prices = variants.map((v) => Number(v.price)).filter((n) => n > 0);
-    const priceText = !prices.length
-        ? 'no prices set'
-        : Math.min(...prices) === Math.max(...prices)
-            ? `price ${prices[0]}`
-            : `prices ${Math.min(...prices)} to ${Math.max(...prices)}`;
-    const shipped = variants.some((v) => v.requires_shipping === true);
-    const inStock = variants.some((v) => v.available === true);
-    const vendors = [...new Set(items.map((p) => squeeze(p.vendor)).filter(Boolean))];
-    const types = [...new Set(items.map((p) => squeeze(p.product_type)).filter(Boolean))];
-    const count = items.length >= PRODUCT_SAMPLE ? `${PRODUCT_SAMPLE} or more` : String(items.length);
-
-    return pack([
-        'Source: Shopify product feed',
-        `Products: ${count} listed, ${priceText}, ${shipped ? 'shipped physical goods' : 'nothing needs shipping (digital or service)'}, ${inStock ? 'in stock' : 'none in stock'}`,
-        vendors.length ? `Brands: ${vendors.length} (${joinWithin(vendors, 60, 30)})` : null,
-        types.length ? `Product types: ${joinWithin(types, 90, 30)}` : null,
-        `Titles: ${joinWithin(items.map((p) => p.title), 260)}`
-    ]);
+    // One price per product (its cheapest variant), so a product with many variants counts once.
+    const perProduct = items
+        .map((p) => Math.min(...(p.variants || []).map((v) => Number(v.price)).filter((n) => n > 0)))
+        .filter((n) => Number.isFinite(n));
+    return {
+        count: items.length >= PRODUCT_SAMPLE ? `${PRODUCT_SAMPLE} or more` : String(items.length),
+        typical: median(perProduct),
+        low: perProduct.length ? Math.min(...perProduct) : null,
+        high: perProduct.length ? Math.max(...perProduct) : null,
+        shipped: variants.some((v) => v.requires_shipping === true),
+        inStock: variants.some((v) => v.available === true),
+        types: [...new Set(items.map((p) => squeeze(p.product_type)).filter(Boolean))],
+        titles: items.map((p) => p.title),
+        sampled: items.length,
+        bulkTitles: items.filter((p) => BULK_TITLE_RE.test(String(p.title || ''))).length
+    };
 }
 
+/** True when the body is a product feed with nothing in it. */
+export function isEmptyFeed(json) {
+    try {
+        const items = JSON.parse(json)?.products;
+        return Array.isArray(items) && items.length === 0;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * "typical price about $24 (range $18 to $120)". `usdPerUnit` converts the
+ * feed's prices (the shop's own currency) to US dollars; null when not known.
+ */
+function priceText(products, usdPerUnit) {
+    if (products.typical === null) return 'no prices set';
+    if (!usdPerUnit) return `typical price ${products.typical} in an unknown currency (range ${products.low} to ${products.high})`;
+    const range = products.low === products.high ? '' : ` (range ${money(products.low * usdPerUnit)} to ${money(products.high * usdPerUnit)})`;
+    return `typical price about ${money(products.typical * usdPerUnit)}${range}`;
+}
+
+/**
+ * US dollars per unit of the shop's own currency, from the storefront's
+ * `Shopify.currency = { active, rate }`. `active` is what this visitor is shown
+ * (it follows the visitor's country) and `rate` converts shop currency to it,
+ * so shop → USD is rate × USD-per-active. Null when the page does not say.
+ */
+export function shopUsdRate(html) {
+    const block = String(html || '').match(/Shopify\.currency\s*=\s*\{([^}]*)\}/)?.[1] || '';
+    const active = block.match(/"active"\s*:\s*"([A-Z]{3})"/)?.[1];
+    const rate = Number(block.match(/"rate"\s*:\s*"?([\d.]+)/)?.[1]);
+    if (!active || !USD_PER_UNIT[active]) return null;
+    return (Number.isFinite(rate) && rate > 0 ? rate : 1) * USD_PER_UNIT[active];
+}
+
+const BULK_TITLE_RE = /\b(wholesale|bulk|pallets?|case of \d+|\d+\s?(pieces|pcs|units)\b)/i;
 const WHOLESALE_RE = /\b(wholesale|b2b|distributors?|trade (account|pricing|program)|bulk orders?|request a quote|get a quote|minimum order)\b/i;
 const SERVICE_RE = /\b(book (a|an|now|online|your)|appointments?|schedule (a|your) (call|demo|consultation)|free consultation|request a demo|our services)\b/i;
 const CART_RE = /\b(add to (cart|bag|basket)|\/cart\b|checkout)\b/i;
 const PRICE_RE = /[$€£]\s?\d|\d\s?(usd|eur|gbp)\b/i;
+const PRICE_ONLY_RE = /^[^a-z]*\d[\d.,\s]*[^a-z]*$/i;
+const WHATSAPP_RE = /wa\.me\/|api\.whatsapp\.com|web\.whatsapp\.com|whatsapp:\/\//gi;
+// Buttons and links: buying on the site vs asking the shopper to get in touch,
+// told apart by wording or by where they lead.
+const BUY_BUTTON_RE = /^(add to (cart|bag|basket)|buy( it)? now|shop\b.*|order now|view (product|products|all)|quick (add|shop|buy)|choose options|select options|pre-?order.*)$/i;
+const CONTACT_BUTTON_RE = /^(get in touch|contact( us)?|request (a |an )?(quote|demo|sample|consultation).*|get (a |an |your )?(free )?quote.*|enquire.*|inquire.*|talk to .+|speak to .+|(chat|message|order) (us )?(on|via) whatsapp.*|whatsapp.*|call (us|now).*)$/i;
+const SHOP_HREF_RE = /\/(products|collections)(\/|$)/i;
+const CONTACT_HREF_RE = /(\/(pages\/)?contact[^/]*\/?$|wa\.me\/|api\.whatsapp\.com|^tel:|^mailto:)/i;
+const FIRST_BUTTONS = 5;
+// Interface controls that are not a call to action.
+const UI_BUTTON_RE = /^(skip to .*|log ?in|sign ?in|sign ?up|account|my account|search|menu|close|open|cart|bag|basket|view cart|check ?out|continue shopping|shipping|play( video)?|pause|next|previous|prev|add|share|open media .*|(decrease|increase) quantity.*|subscribe|submit|accept|decline|ok|yes|no)$/i;
+// Class or id words for overlays and controls that sit outside the page's own content.
+const UI_CONTAINER_RE = /(^|[\s_-])(cart|drawer|modal|popup|pop-up|search|predictive|menu|announcement|cookie|consent|localization|localization-form|country|currency|language|locale|disclosure|skip|visually-hidden|sr-only|quantity|pagination|share|social)([\s_-]|$)/i;
 
 function platformOf(html) {
     if (/cdn\.shopify\.com|Shopify\.theme|myshopify\.com/i.test(html)) return 'Shopify';
@@ -158,79 +260,152 @@ function platformOf(html) {
     return null;
 }
 
-/** Yes/no facts read by pattern, so they survive however little copy fits. */
-function checksLine({ platform, cart, productLinks, prices, wholesale, service, locked }) {
-    return `Checks: ${[
-        platform ? `built on ${platform}` : 'store platform not recognised',
-        locked ? 'storefront is password-locked' : null,
-        `cart or checkout ${cart ? 'present' : 'not found'}`,
-        `${productLinks} product links`,
-        `prices ${prices ? 'shown' : 'not shown'}`,
-        wholesale ? 'wholesale or B2B wording present' : null,
-        service ? 'booking or services wording present' : null
-    ].filter(Boolean).join(', ')}`;
+/** Strip arrows and exclamation marks buttons are decorated with. */
+const buttonLabel = (text) => squeeze(String(text || '').replace(/[→›»!]+/g, ' '));
+
+/**
+ * Buttons and links in the page body (menus and footer excluded): how many
+ * lead to shopping, how many to getting in touch, and the first few labels in
+ * page order, which is where a homepage puts what it most wants visitors to do.
+ */
+function buttonFacts(html) {
+    const root = parseHtml(html);
+    const main = root.querySelector('main') || root.querySelector('[role=main]') || root.querySelector('body') || root;
+    for (const el of main.querySelectorAll('header,nav,footer,script,style,noscript,template,dialog,[role=dialog],form[action*=localization],select')) el.remove();
+    for (const el of main.querySelectorAll('[class],[id]')) {
+        if (UI_CONTAINER_RE.test(`${el.getAttribute('class') || ''} ${el.getAttribute('id') || ''}`)) el.remove();
+    }
+    let shop = 0;
+    let contact = 0;
+    const first = [];
+    for (const el of main.querySelectorAll('a,button')) {
+        const text = buttonLabel(el.text);
+        if (!text || text.length > 40 || PRICE_ONLY_RE.test(text) || UI_BUTTON_RE.test(text)) continue;
+        const href = el.getAttribute('href') || '';
+        if (CONTACT_BUTTON_RE.test(text) || CONTACT_HREF_RE.test(href)) contact += 1;
+        else if (BUY_BUTTON_RE.test(text) || SHOP_HREF_RE.test(href)) shop += 1;
+        if (first.length < FIRST_BUTTONS && !first.some((t) => t.toLowerCase() === text.toLowerCase())) first.push(text);
+    }
+    return { shop, contact, first };
 }
 
 /**
- * Homepage HTML → signals, or null when the page says too little to judge
- * (blank shell that needs JavaScript, error page).
+ * Homepage HTML → facts read by pattern, or null when the page says too little
+ * to judge (blank shell that needs JavaScript, error page).
  *
  * @param {string} html
  * @param {string} [finalUrl] where the request ended up after redirects
  */
-export function signalsFromHomepage(html, finalUrl = '') {
+export function homepageFacts(html, finalUrl = '') {
     const raw = String(html || '');
     if (!raw) return null;
     const home = parseHomepage(raw);
     const locked = /\/password\/?$/i.test(String(finalUrl).split('?')[0]);
-    const productLinks = (raw.match(/href="[^"]*\/products\/[^"]+"/gi) || []).length;
     const said = [home.facts?.description, home.headline, home.featured?.join(' '), home.text].filter(Boolean).join(' ');
     if (!locked && said.length < MIN_HOMEPAGE_SIGNAL_CHARS) return null;
+    const copy = squeeze(String(home.text || '').replace(/^#+\s*/gm, ''));
+    return {
+        language: (raw.match(/<html[^>]*\blang\s*=\s*["']?([a-zA-Z]{2,3})/i)?.[1] || '').toLowerCase() || null,
+        usdPerUnit: shopUsdRate(raw),
+        platform: platformOf(raw),
+        locked,
+        cart: CART_RE.test(raw),
+        pricesShown: PRICE_RE.test(raw),
+        whatsapp: (raw.match(WHATSAPP_RE) || []).length,
+        buttons: buttonFacts(raw),
+        wholesale: WHOLESALE_RE.test(said),
+        service: SERVICE_RE.test(said),
+        words: copy ? copy.split(' ').length : 0,
+        name: home.facts?.name || null,
+        description: home.facts?.description || null,
+        headline: home.headline || null,
+        featured: home.featured || [],
+        copy
+    };
+}
 
-    return pack([
-        'Source: homepage',
-        checksLine({
-            platform: platformOf(raw),
-            cart: CART_RE.test(raw),
-            productLinks,
-            prices: PRICE_RE.test(raw),
-            wholesale: WHOLESALE_RE.test(said),
-            service: SERVICE_RE.test(said),
-            locked
-        }),
-        home.facts?.name ? `Name: ${cut(home.facts.name, 60)}` : null,
-        home.facts?.description ? `Description: ${cut(home.facts.description, 160)}` : null,
-        home.headline ? `Headline: ${cut(home.headline, 80)}` : null,
-        home.featured?.length ? `Featured products: ${joinWithin(home.featured, 120, 40)}` : null,
-        home.text ? `Copy: ${squeeze(home.text.replace(/^#+\s*/gm, ''))}` : null
-    ]);
+/**
+ * The text the predicate sees: product facts and homepage facts, whichever were
+ * read. Yes/no facts come first so they survive however little copy fits.
+ *
+ * @param {{ products?: ReturnType<typeof productFacts>, home?: ReturnType<typeof homepageFacts>, feedEmpty?: boolean }} facts
+ *   `feedEmpty`: the store answered its product feed with no products in it.
+ * @returns {string | null}
+ */
+export function buildSignals({ products = null, home = null, feedEmpty = false }) {
+    if (!products && !home) return null;
+    const lines = [`Read from: ${[products && 'product feed', home && 'homepage'].filter(Boolean).join(' and ')}`];
+    if (products) {
+        lines.push(
+            `Products: ${products.count} listed, ${priceText(products, home?.usdPerUnit)}, `
+            + `${products.shipped ? 'shipped physical goods' : 'nothing needs shipping (digital or service)'}, `
+            + `${products.inStock ? 'in stock' : 'none in stock'}`
+        );
+    }
+    if (!products && feedEmpty) lines.push('Products: none listed in the store\'s product feed');
+    if (home) {
+        const b = home.buttons;
+        lines.push(`Site: ${[
+            `language ${home.language || 'not stated'}`,
+            home.platform ? `built on ${home.platform}` : 'store platform not recognised',
+            home.locked ? 'storefront is password-locked' : null,
+            `${home.words} words of copy`
+        ].filter(Boolean).join(', ')}`);
+        lines.push(`Homepage links: ${b.shop} to products or shopping, ${b.contact} to contact or a quote, ${home.whatsapp} to WhatsApp`);
+        if (b.first.length) lines.push(`First buttons on the homepage: ${b.first.map((t) => cut(t, 28)).join('; ')}`);
+        if (!products) {
+            lines.push(`Shop signs: cart or checkout ${home.cart ? 'present' : 'not found'}, prices ${home.pricesShown ? 'shown' : 'not shown'}`);
+        }
+        const wording = [home.wholesale && 'wholesale or B2B', home.service && 'booking or services'].filter(Boolean);
+        if (wording.length) lines.push(`Homepage wording: mentions ${wording.join(' and ')}`);
+        if (home.description) lines.push(`Description: ${cut(home.description, 140)}`);
+    }
+    if (products) {
+        if (products.bulkTitles) lines.push(`Wholesale or bulk in product titles: ${products.bulkTitles} of ${products.sampled}`);
+        lines.push(`Titles: ${joinWithin(products.titles, home ? 140 : 300, 45)}`);
+        if (products.types.length) lines.push(`Product types: ${joinWithin(products.types, 60, 25)}`);
+    }
+    if (home) {
+        if (home.headline) lines.push(`Headline: ${cut(home.headline, 70)}`);
+        if (!products && home.featured.length) lines.push(`Featured products: ${joinWithin(home.featured, 120, 40)}`);
+        if (home.copy) lines.push(`Copy: ${home.copy}`);
+    }
+    return pack(lines);
 }
 
 /** Context.dev markdown of the homepage → signals, or null when it says too little. */
 export function signalsFromMarkdown(markdown) {
     const raw = String(markdown || '');
     if (!raw.trim()) return null;
-    const productLinks = (raw.match(/\]\([^)]*\/products\/[^)]+\)/gi) || []).length;
+    let shop = 0;
+    let contact = 0;
+    const first = [];
+    for (const m of raw.matchAll(/(?<!!)\[([^\]]{1,60})\]\(([^)\s]*)[^)]*\)/g)) {
+        const text = buttonLabel(m[1]);
+        if (!text || text.length > 40 || PRICE_ONLY_RE.test(text) || UI_BUTTON_RE.test(text)) continue;
+        if (CONTACT_BUTTON_RE.test(text) || CONTACT_HREF_RE.test(m[2])) contact += 1;
+        else if (BUY_BUTTON_RE.test(text) || SHOP_HREF_RE.test(m[2])) shop += 1;
+        if (first.length < FIRST_BUTTONS && !first.some((t) => t.toLowerCase() === text.toLowerCase())) first.push(text);
+    }
     // Images go, links keep their words, then the same copy filter the site opener uses.
     const text = raw.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
     const copy = copyLines(text.split('\n').map((l) => l.replace(/[*_`>|]/g, ' ').replace(/\s+/g, ' ').trim()));
     const body = fit(copy, 1200);
     if (body.length < MIN_HOMEPAGE_SIGNAL_CHARS) return null;
     const headline = copy.find((l) => l.startsWith('#'))?.replace(/^#+\s*/, '') || null;
+    const flat = squeeze(body.replace(/^#+\s*/gm, ''));
+    const wording = [WHOLESALE_RE.test(body) && 'wholesale or B2B', SERVICE_RE.test(body) && 'booking or services'].filter(Boolean);
+    const platform = platformOf(raw);
 
     return pack([
-        'Source: homepage (rendered)',
-        checksLine({
-            platform: platformOf(raw),
-            cart: CART_RE.test(raw),
-            productLinks,
-            prices: PRICE_RE.test(raw),
-            wholesale: WHOLESALE_RE.test(body),
-            service: SERVICE_RE.test(body),
-            locked: false
-        }),
+        'Read from: homepage (rendered in a browser)',
+        `Site: language not stated, ${platform ? `built on ${platform}` : 'store platform not recognised'}, ${flat.split(' ').length} words of copy`,
+        `Homepage links: ${shop} to products or shopping, ${contact} to contact or a quote, ${(raw.match(WHATSAPP_RE) || []).length} to WhatsApp`,
+        first.length ? `First buttons on the homepage: ${first.map((t) => cut(t, 28)).join('; ')}` : null,
+        `Shop signs: cart or checkout ${CART_RE.test(raw) ? 'present' : 'not found'}, prices ${PRICE_RE.test(raw) ? 'shown' : 'not shown'}`,
+        wording.length ? `Homepage wording: mentions ${wording.join(' and ')}` : null,
         headline ? `Headline: ${cut(headline, 80)}` : null,
-        `Copy: ${squeeze(body.replace(/^#+\s*/gm, ''))}`
+        `Copy: ${flat}`
     ]);
 }
 
@@ -273,14 +448,14 @@ async function askDecisions(domain, signals, apiKey) {
 }
 
 /**
- * Read one store's signals from the first source that answers.
+ * Read one store's signals: product feed and homepage together, Context.dev when neither answers.
  *
  * @param {string} domain
  * @param {{ scrape?: ((url: string) => Promise<{ markdown: string, credits: number }>) | null }} [opts]
  *   `scrape` is the Context.dev fallback; leave it out to stop after the homepage.
  * @returns {Promise<{ signals: string | null, source: 'products' | 'homepage' | 'contextdev' | null,
  *   statuses: Record<string, string | number>, rateLimited: number, credits: number, scrapeError: Error | null,
- *   closed: boolean }>}
+ *   rule: string | null }>}
  */
 export async function fetchStoreSignals(domain, { scrape = null } = {}) {
     const tally = { rateLimited: 0 };
@@ -292,23 +467,29 @@ export async function fetchStoreSignals(domain, { scrape = null } = {}) {
         rateLimited: tally.rateLimited,
         credits: 0,
         scrapeError: null,
-        closed: false,
+        rule: null,
         ...extra
     });
 
-    const products = await getWithBackoff(`https://${domain}/products.json?limit=${PRODUCT_SAMPLE}`, 'application/json', tally);
-    statuses.products = products.status;
-    const fromProducts = products.body ? signalsFromProducts(products.body) : null;
-    if (fromProducts) return done(fromProducts, 'products');
-
-    const home = await getWithBackoff(`https://${domain}/`, 'text/html', tally);
-    statuses.home = home.status;
-    const fromHome = home.body ? signalsFromHomepage(home.body, home.url) : null;
-    if (fromHome) return done(fromHome, 'homepage');
+    const [productsRes, homeRes] = await Promise.all([
+        getWithBackoff(`https://${domain}/products.json?limit=${PRODUCT_SAMPLE}`, 'application/json', tally),
+        getWithBackoff(`https://${domain}/`, 'text/html', tally)
+    ]);
+    statuses.products = productsRes.status;
+    statuses.home = homeRes.status;
+    const products = productsRes.body ? productFacts(productsRes.body) : null;
+    const homeFacts = homeRes.body ? homepageFacts(homeRes.body, homeRes.url) : null;
+    const signals = buildSignals({ products, home: homeFacts, feedEmpty: isEmptyFeed(productsRes.body) });
+    if (signals) {
+        const rule = ruleVerdict({ products, home: homeFacts });
+        return done(rule ? pack([`Rule: ${rule}`, ...signals.split('\n')]) : signals, products ? 'products' : 'homepage', { rule });
+    }
+    const home = homeRes;
 
     // The platform has closed the storefront (Shopify: 402 unpaid, 423 locked).
     if (CLOSED_STATUSES.has(home.status)) {
-        return done(`Source: homepage\nStorefront is closed by its platform (HTTP ${home.status})`, 'homepage', { closed: true });
+        const rule = `the storefront is closed by its platform (HTTP ${home.status})`;
+        return done(`Rule: ${rule}`, 'homepage', { rule });
     }
     // Context.dev is for stores that block or need JavaScript. A dead domain
     // (DNS, TLS, connection refused, 404) would only burn a credit.
@@ -343,6 +524,7 @@ export async function qualifyStore(domain, { openaiKey, threshold = 0.5, scrape 
     const fetched = await fetchStoreSignals(domain, { scrape });
     const base = {
         domain,
+        rule: fetched.rule,
         source: fetched.source,
         signals: fetched.signals,
         statuses: fetched.statuses,
@@ -355,7 +537,8 @@ export async function qualifyStore(domain, { openaiKey, threshold = 0.5, scrape 
         const tried = Object.entries(fetched.statuses).map(([k, v]) => `${k} ${v}`).join(', ');
         return { ...base, status: 'error', qualified: null, probability: null, error: `Store could not be read (${tried})` };
     }
-    if (fetched.closed) {
+    // A rule decided it: no need to ask the model.
+    if (fetched.rule) {
         return { ...base, status: 'checked', qualified: false, probability: 0, error: null };
     }
     const decision = await askDecisions(domain, fetched.signals, openaiKey);

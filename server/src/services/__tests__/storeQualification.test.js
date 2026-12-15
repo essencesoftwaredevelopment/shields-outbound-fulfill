@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import {
     SIGNAL_BUDGET,
     QUALIFY_QUESTION,
+    RULES,
     backoffMs,
-    signalsFromProducts,
-    signalsFromHomepage,
+    productFacts,
+    homepageFacts,
+    buildSignals,
+    ruleVerdict,
+    shopUsdRate,
+    isEmptyFeed,
     signalsFromMarkdown,
     buildQualifyRequest
 } from '../storeQualification.js';
@@ -15,80 +20,132 @@ import {
     storeQualifyJobState
 } from '../../enrichment/storeQualifyOptions.js';
 
-const product = (title, extra = {}) => ({
+const product = (title, price = '24.00', extra = {}) => ({
     title,
     vendor: 'Acme Candles',
     product_type: 'Candles',
-    variants: [{ price: '24.00', requires_shipping: true, available: true }],
+    variants: [{ price, requires_shipping: true, available: true }],
     ...extra
 });
+const feed = (...products) => JSON.stringify({ products });
 
-describe('store qualification signals', () => {
-    it('summarises a product feed', () => {
-        const text = signalsFromProducts(JSON.stringify({
-            products: [product('Cedar Candle'), product('Fig Candle', { variants: [{ price: '32.50', requires_shipping: true, available: false }] })]
-        }));
-        assert.match(text, /^Source: Shopify product feed/);
-        assert.match(text, /Products: 2 listed, prices 24 to 32\.5, shipped physical goods, in stock/);
-        assert.match(text, /Brands: 1 \(Acme Candles\)/);
-        assert.match(text, /Product types: Candles/);
-        assert.match(text, /Titles: Cedar Candle; Fig Candle/);
-    });
+const page = ({ lang = 'en', currency = '{"active":"USD","rate":"1.0"}', body = '' } = {}) => `<html lang="${lang}"><head>
+    <meta property="og:site_name" content="Acme Candles">
+    <meta name="description" content="Hand-poured soy candles made in small batches in Portland, Oregon.">
+    <script src="https://cdn.shopify.com/s/files/theme.js"></script>
+    <script>Shopify.currency = ${currency};</script></head>
+    <body><header><a href="/pages/contact">Contact</a></header><main><h1>Candles that smell like the woods</h1>
+    <p>Every candle is poured by hand in our Portland studio using soy wax and cotton wicks.</p>
+    ${body}</main><footer><a href="/pages/contact">Contact us</a></footer></body></html>`;
+const SHOP_BODY = '<a href="/collections/all">Shop now</a><a href="/products/cedar-candle">Cedar Candle</a><span>$24.00</span>';
 
-    it('says when nothing ships and nothing is priced', () => {
-        const text = signalsFromProducts(JSON.stringify({
-            products: [product('Consulting call', { variants: [{ price: '0.00', requires_shipping: false, available: true }] })]
-        }));
-        assert.match(text, /no prices set, nothing needs shipping/);
+describe('store qualification facts', () => {
+    it('reads a product feed: one price per product, typical = median', () => {
+        const facts = productFacts(feed(
+            product('Cedar Candle', '24.00'),
+            product('Fig Candle', '32.50', { variants: [{ price: '32.50', requires_shipping: true, available: false }, { price: '90.00' }] }),
+            product('Wholesale case of 24 candles', '300.00')
+        ));
+        assert.equal(facts.count, '3');
+        assert.equal(facts.typical, 32.5);
+        assert.equal(facts.low, 24);
+        assert.equal(facts.high, 300);
+        assert.equal(facts.shipped, true);
+        assert.equal(facts.bulkTitles, 1);
+        assert.deepEqual(facts.types, ['Candles']);
     });
 
     it('returns null for anything that is not a feed with products', () => {
-        assert.equal(signalsFromProducts('<html>password</html>'), null);
-        assert.equal(signalsFromProducts('{"products":[]}'), null);
-        assert.equal(signalsFromProducts('{"errors":"Not Found"}'), null);
+        assert.equal(productFacts('<html>password</html>'), null);
+        assert.equal(productFacts('{"products":[]}'), null);
+        assert.equal(productFacts('{"errors":"Not Found"}'), null);
+        assert.equal(isEmptyFeed('{"products":[]}'), true);
+        assert.equal(isEmptyFeed('<html></html>'), false);
+        assert.equal(isEmptyFeed(feed(product('A'))), false);
+    });
+
+    it('converts shop currency to US dollars through the visitor rate', () => {
+        assert.equal(shopUsdRate('Shopify.currency = {"active":"USD","rate":"1.0"};'), 1);
+        // A Danish shop seen by a US visitor: rate converts DKK to the USD shown.
+        assert.equal(shopUsdRate('Shopify.currency = {"active":"USD","rate":"0.145"};'), 0.145);
+        // A US shop seen by a European visitor: 0.92 EUR per USD, times USD per EUR.
+        assert.ok(Math.abs(shopUsdRate('Shopify.currency = {"active":"EUR","rate":"0.92"};') - 0.9936) < 1e-9);
+        assert.equal(shopUsdRate('<html>no currency here</html>'), null);
+        assert.equal(shopUsdRate('Shopify.currency = {"active":"XXX","rate":"1.0"};'), null);
+    });
+
+    it('reads language, buttons by wording or destination, and WhatsApp links, ignoring menus and footer', () => {
+        const home = homepageFacts(page({
+            body: `${SHOP_BODY}<a href="https://wa.me/123">Chat</a><a href="/pages/contact-us">Reach out</a>
+                <a href="/cart">Cart</a><form action="/localization"><button>Canada</button></form>`
+        }), 'https://acme.example/');
+        assert.equal(home.language, 'en');
+        assert.equal(home.usdPerUnit, 1);
+        assert.equal(home.platform, 'Shopify');
+        assert.equal(home.whatsapp, 1);
+        assert.equal(home.buttons.shop, 2);
+        assert.equal(home.buttons.contact, 2);
+        assert.deepEqual(home.buttons.first, ['Shop now', 'Cedar Candle', 'Chat', 'Reach out']);
+        assert.equal(home.locked, false);
+    });
+
+    it('rejects an empty shell and flags a password page', () => {
+        assert.equal(homepageFacts('<html><body><div id="root"></div></body></html>', 'https://acme.example/'), null);
+        assert.equal(homepageFacts('', 'https://acme.example/'), null);
+        const locked = homepageFacts('<html><body><main><h1>Opening soon</h1></main></body></html>', 'https://acme.example/password');
+        assert.equal(locked.locked, true);
+    });
+});
+
+describe('store qualification signals', () => {
+    it('combines feed and homepage, with prices in US dollars', () => {
+        const text = buildSignals({
+            products: productFacts(feed(product('Cedar Candle', '100.00'), product('Fig Candle', '300.00'))),
+            home: homepageFacts(page({ lang: 'da', currency: '{"active":"DKK","rate":"1.0"}', body: SHOP_BODY }), 'https://acme.example/')
+        });
+        assert.match(text, /^Read from: product feed and homepage\n/);
+        assert.match(text, /Products: 2 listed, typical price about \$14 \(range \$14 to \$44\), shipped physical goods, in stock/);
+        assert.match(text, /Site: language da, built on Shopify, \d+ words of copy/);
+        assert.match(text, /Homepage links: 2 to products or shopping, 0 to contact or a quote, 0 to WhatsApp/);
+        assert.match(text, /First buttons on the homepage: Shop now; Cedar Candle/);
+        assert.match(text, /Titles: Cedar Candle; Fig Candle/);
+    });
+
+    it('works from the feed alone and says the currency is unknown', () => {
+        const text = buildSignals({ products: productFacts(feed(product('Cedar Candle'))) });
+        assert.match(text, /^Read from: product feed\nProducts: 1 listed, typical price 24 in an unknown currency/);
+    });
+
+    it('works from the homepage alone and says when the feed is empty', () => {
+        const text = buildSignals({ home: homepageFacts(page({ body: SHOP_BODY }), 'https://acme.example/'), feedEmpty: true });
+        assert.match(text, /^Read from: homepage\nProducts: none listed in the store's product feed\n/);
+        assert.match(text, /Shop signs: cart or checkout not found, prices shown/);
+        assert.equal(buildSignals({}), null);
     });
 
     it('never exceeds the budget', () => {
-        const many = Array.from({ length: 12 }, (_, i) => product(`A very long product title number ${i} `.repeat(4), { vendor: `Vendor ${i}`, product_type: `Type ${i}` }));
-        const text = signalsFromProducts(JSON.stringify({ products: many }));
+        const many = Array.from({ length: 12 }, (_, i) => product(`A very long product title number ${i} `.repeat(4), '24.00', { product_type: `Type ${i}` }));
+        const text = buildSignals({
+            products: productFacts(feed(...many)),
+            home: homepageFacts(page({ body: `${SHOP_BODY}<p>${'Plenty of copy about candles and wicks. '.repeat(40)}</p>` }), 'https://acme.example/')
+        });
         assert.ok(text.length <= SIGNAL_BUDGET, `got ${text.length}`);
         assert.match(text, /Products: 12 or more listed/);
     });
 
-    it('reads checks and copy from a homepage', () => {
-        const html = `<html><head><meta property="og:site_name" content="Acme Candles">
-            <meta name="description" content="Hand-poured soy candles made in small batches in Portland, Oregon.">
-            <script src="https://cdn.shopify.com/s/files/theme.js"></script></head>
-            <body><main><h1>Candles that smell like the woods</h1>
-            <p>Every candle is poured by hand in our Portland studio using soy wax and cotton wicks.</p>
-            <a href="/products/cedar-candle">Cedar Candle</a><span>$24.00</span>
-            <p>We also offer wholesale pricing for shops and cafes that want to stock our range.</p>
-            <form action="/cart/add"><button>Add to cart</button></form></main></body></html>`;
-        const text = signalsFromHomepage(html, 'https://acme.example/');
-        assert.match(text, /^Source: homepage\nChecks: built on Shopify, cart or checkout present, 1 product links, prices shown, wholesale or B2B wording present/);
-        assert.match(text, /Name: Acme Candles/);
-        assert.match(text, /Headline: Candles that smell like the woods/);
-        assert.ok(text.length <= SIGNAL_BUDGET);
-    });
-
-    it('flags a password-locked storefront and rejects an empty shell', () => {
-        const locked = signalsFromHomepage('<html><body><main><h1>Opening soon</h1></main></body></html>', 'https://acme.example/password');
-        assert.match(locked, /storefront is password-locked/);
-        assert.equal(signalsFromHomepage('<html><body><div id="root"></div></body></html>', 'https://acme.example/'), null);
-        assert.equal(signalsFromHomepage('', 'https://acme.example/'), null);
-    });
-
     it('reads a Context.dev markdown page', () => {
-        const md = `# Acme Candles\n\n![hero](https://cdn.shopify.com/a.jpg)\n\nEvery candle is poured by hand in our Portland studio using soy wax and cotton wicks.\n\n[Cedar Candle](https://acme.example/products/cedar-candle) $24.00\n\n[Add to cart](https://acme.example/cart)\n\nFree returns on every order placed within thirty days of delivery.`;
+        const md = `# Acme Candles\n\n![hero](https://cdn.shopify.com/a.jpg)\n\nEvery candle is poured by hand in our Portland studio using soy wax and cotton wicks.\n\n[Cedar Candle](https://acme.example/products/cedar-candle) $24.00\n\n[Get in touch](https://acme.example/pages/contact)\n\n[Add to cart](https://acme.example/cart)\n\nFree returns on every order placed within thirty days of delivery.`;
         const text = signalsFromMarkdown(md);
-        assert.match(text, /^Source: homepage \(rendered\)\nChecks: built on Shopify, cart or checkout present, 1 product links, prices shown/);
+        assert.match(text, /^Read from: homepage \(rendered in a browser\)\n/);
+        assert.match(text, /Homepage links: 2 to products or shopping, 1 to contact or a quote, 0 to WhatsApp/);
+        assert.match(text, /First buttons on the homepage: Cedar Candle; Get in touch; Add to cart/);
         assert.match(text, /Headline: Acme Candles/);
         assert.equal(signalsFromMarkdown('# Hi'), null);
     });
 
     it('builds a single-predicate Decisions request', () => {
-        const req = buildQualifyRequest('acme.example', 'Source: homepage');
-        assert.equal(req.input, 'Store: acme.example\nSource: homepage');
+        const req = buildQualifyRequest('acme.example', 'Read from: homepage');
+        assert.equal(req.input, 'Store: acme.example\nRead from: homepage');
         assert.equal(req.questions.length, 1);
         assert.equal(req.questions[0].type, 'predicate');
         assert.equal(req.questions[0].name, QUALIFY_QUESTION);
@@ -101,6 +158,53 @@ describe('store qualification signals', () => {
         assert.equal(backoffMs(0, '5'), 5000);
         assert.equal(backoffMs(0, '600'), 20000);
         assert.equal(backoffMs(1, 'soon'), 4000);
+    });
+});
+
+describe('store qualification rules', () => {
+    const home = (opts) => homepageFacts(page({ body: SHOP_BODY, ...opts }), 'https://acme.example/');
+    const cheap = productFacts(feed(product('Sticker', '1.99'), product('Card', '5.00'), product('Poster', '12.00')));
+    const normal = productFacts(feed(product('Cedar Candle', '24.00'), product('Fig Candle', '32.00')));
+
+    it('lets an ordinary English shop through to the model', () => {
+        assert.equal(ruleVerdict({ products: normal, home: home() }), null);
+        assert.equal(ruleVerdict({ products: normal }), null);
+        assert.equal(ruleVerdict({}), null);
+    });
+
+    it('rejects a store that is not in English', () => {
+        assert.match(ruleVerdict({ products: normal, home: home({ lang: 'de' }) }), /not in English \(language "de"\)/);
+        assert.equal(ruleVerdict({ products: normal, home: home({ lang: 'en-GB' }) }), null);
+    });
+
+    it('rejects a typical price of 5 dollars or less, in US dollars', () => {
+        assert.equal(RULES.minTypicalPriceUsd, 5);
+        assert.match(ruleVerdict({ products: cheap, home: home() }), /typical product costs about \$5, which is \$5 or less/);
+        // 24 rupees is cents; 24 dollars is not.
+        assert.match(ruleVerdict({ products: normal, home: home({ currency: '{"active":"INR","rate":"1.0"}' }) }), /typical product costs about \$0\.29/);
+        // No currency known: the rule cannot tell, so the model decides.
+        assert.equal(ruleVerdict({ products: cheap }), null);
+    });
+
+    it('rejects high prices sold over WhatsApp with little copy', () => {
+        const pricey = productFacts(feed(product('Arcade machine', '1500.00'), product('Arcade deluxe', '3000.00')));
+        const wa = '<a href="https://wa.me/1">Chat</a>'.repeat(3);
+        assert.match(ruleVerdict({ products: pricey, home: home({ body: SHOP_BODY + wa }) }), /3 WhatsApp links and little copy/);
+        assert.equal(ruleVerdict({ products: pricey, home: home() }), null);
+        assert.equal(ruleVerdict({ products: normal, home: home({ body: SHOP_BODY + wa }) }), null);
+    });
+
+    it('rejects a homepage whose main ask is to get in touch', () => {
+        const contactLed = '<a href="/collections/all">Our range</a><a href="/pages/contact">Get in touch</a>'
+            + '<a href="/pages/contact">Contact us</a><a href="/pages/contact">Get in Touch</a>';
+        assert.match(ruleVerdict({ products: normal, home: home({ body: contactLed }) }), /main ask is to get in touch \(3 contact links/);
+        // A shop with one contact link far down the page is fine.
+        assert.equal(ruleVerdict({ products: normal, home: home({ body: `${SHOP_BODY}<a href="/products/a">A</a><a href="/products/b">B</a><a href="/pages/contact">Contact us</a>` }) }), null);
+    });
+
+    it('rejects a password-locked storefront', () => {
+        const locked = homepageFacts('<html lang="en"><body><main><h1>Opening soon</h1></main></body></html>', 'https://acme.example/password');
+        assert.match(ruleVerdict({ home: locked }), /password-locked/);
     });
 });
 

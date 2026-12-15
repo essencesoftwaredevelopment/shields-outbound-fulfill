@@ -13803,7 +13803,7 @@ export default function ClientPage() {
                                                     Check each store first
                                                 </div>
                                                 <div style={{ fontSize: '0.8rem', color: 'var(--app-text-muted)', marginTop: '0.15rem' }}>
-                                                    Reads each store&apos;s product feed (or its homepage) before founder lookup and skips stores that are not direct-to-consumer online stores. Skipped stores get no founder, email or personalization. A store that can&apos;t be read is never skipped; verdicts from the last 90 days are reused.
+                                                    Reads each store&apos;s product feed and homepage before founder lookup and skips stores that are not English-language, direct-to-consumer online stores. Skipped stores get no founder, email or personalization. A store that can&apos;t be read is never skipped; verdicts from the last 90 days are reused.
                                                 </div>
                                             </div>
                                         </label>
