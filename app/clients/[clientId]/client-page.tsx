@@ -1,7 +1,7 @@
 "use client";
 
 import { ChangeEvent, FormEvent, Fragment, ReactNode, UIEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { getAccessToken } from "@/lib/supabase/session";
 import {
     useJobRealtime,
@@ -1896,7 +1896,6 @@ function parseClientTab(raw: string | null | undefined): ClientTab {
 export default function ClientPage() {
     const router = useRouter();
     const params = useParams();
-    const pathname = usePathname();
     const searchParams = useSearchParams();
     const clientId = (params?.clientId as string) || "";
     const { user, loading } = useAuth();
@@ -1904,15 +1903,22 @@ export default function ClientPage() {
     const [confirmAction, confirmDialog] = useConfirm();
 
     const [activeTab, setActiveTabState] = useState<ClientTab>(() => parseClientTab(searchParams?.get("tab")));
+    // Browser-only URL update (no server round trip). The All Leads search and
+    // filters stay in the URL only on that tab; the effect that mirrors them
+    // puts them back when the user returns.
     const selectTab = useCallback((tab: ClientTab) => {
         setActiveTabState(tab);
-        const nextParams = new URLSearchParams(searchParams?.toString() ?? "");
-        if (nextParams.get("tab") === tab) return;
+        const current = window.location.search.replace(/^\?/, "");
+        const nextParams = new URLSearchParams(current);
         nextParams.set("tab", tab);
+        if (tab !== "leads") {
+            nextParams.delete(LEAD_SEARCH_URL_PARAM);
+            nextParams.delete(LEAD_FILTERS_URL_PARAM);
+        }
         const queryString = nextParams.toString();
-        const path = pathname || `/clients/${clientId}`;
-        router.replace(queryString ? `${path}?${queryString}` : path, { scroll: false });
-    }, [clientId, pathname, router, searchParams]);
+        if (queryString === current) return;
+        window.history.replaceState(null, "", `${window.location.pathname}?${queryString}`);
+    }, []);
 
     useEffect(() => {
         const fromUrl = parseClientTab(searchParams?.get("tab"));
@@ -2862,15 +2868,22 @@ export default function ClientPage() {
     const [listModalContactId, setListModalContactId] = useState<string>("");
     const [listModalBusy, setListModalBusy] = useState(false);
     const [mutatingLists, setMutatingLists] = useState(false);
-    const [leadSearch, setLeadSearch] = useState<string>(() => searchParams?.get(LEAD_SEARCH_URL_PARAM) ?? "");
-    const [debouncedLeadSearch, setDebouncedLeadSearch] = useState<string>(() => searchParams?.get(LEAD_SEARCH_URL_PARAM) ?? "");
+    // Seeded from the URL only when the page opens on All Leads: a link to another
+    // tab with leftover ?q=/&filters= must not run a lead query in the background.
+    const leadParamsFromUrl = activeTab === "leads";
+    const [leadSearch, setLeadSearch] = useState<string>(
+        () => (leadParamsFromUrl ? searchParams?.get(LEAD_SEARCH_URL_PARAM) ?? "" : "")
+    );
+    const [debouncedLeadSearch, setDebouncedLeadSearch] = useState<string>(
+        () => (leadParamsFromUrl ? searchParams?.get(LEAD_SEARCH_URL_PARAM) ?? "" : "")
+    );
     const [clientTotalLeads, setClientTotalLeads] = useState<number>(0);
     const [leadFilterFields, setLeadFilterFields] = useState<LeadFilterField[]>([]);
     const [leadFilterFieldsLoading, setLeadFilterFieldsLoading] = useState(false);
     // Seeded from the URL (?q=…&filters=…): the builder comes back exactly as it
     // was, and the clauses that are complete run straight away.
     const [leadFilters, setLeadFilters] = useState<LeadFilterClause[]>(
-        () => parseLeadFiltersFromUrl(searchParams?.get(LEAD_FILTERS_URL_PARAM))
+        () => (leadParamsFromUrl ? parseLeadFiltersFromUrl(searchParams?.get(LEAD_FILTERS_URL_PARAM)) : [])
             .map((filter) => ({ id: createLeadFilterId(), ...filter }))
     );
     const [appliedLeadFilters, setAppliedLeadFilters] = useState<AppliedLeadFilter[]>(
@@ -3022,19 +3035,23 @@ export default function ClientPage() {
 
     // Mirror the search and the filter builder into the URL as they're edited
     // (replace, not push: no history entry per keystroke), before Run Query.
+    // Only on All Leads: other tabs get a clean URL, and returning puts them back.
     useEffect(() => {
         const current = window.location.search.replace(/^\?/, "");
         const next = new URLSearchParams(current);
-        const search = debouncedLeadSearch.trim();
+        const onLeads = activeTab === "leads";
+        const search = onLeads ? debouncedLeadSearch.trim() : "";
         if (search) next.set(LEAD_SEARCH_URL_PARAM, search);
         else next.delete(LEAD_SEARCH_URL_PARAM);
-        const builder = leadFilters.map(({ field, op, value, joinOp }) => ({ field, op, value, joinOp }));
+        const builder = onLeads
+            ? leadFilters.map(({ field, op, value, joinOp }) => ({ field, op, value, joinOp }))
+            : [];
         if (builder.length > 0) next.set(LEAD_FILTERS_URL_PARAM, JSON.stringify(builder));
         else next.delete(LEAD_FILTERS_URL_PARAM);
         const queryString = next.toString();
         if (queryString === current) return;
         window.history.replaceState(null, "", queryString ? `${window.location.pathname}?${queryString}` : window.location.pathname);
-    }, [leadFilters, debouncedLeadSearch]);
+    }, [activeTab, leadFilters, debouncedLeadSearch]);
 
     useEffect(() => {
         const timeoutId = window.setTimeout(() => {
