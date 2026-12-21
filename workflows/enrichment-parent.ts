@@ -45,6 +45,10 @@ import {
   nextAction,
 } from '@/lib/enrichment/slidingWindow';
 import { isStartRejection } from '@/lib/enrichment/startRejection';
+import {
+  stageCountsJobFromOptions,
+  stageCountsToStages,
+} from '@/lib/enrichment/stageCounts';
 import { enrichmentChildRun, type ChildRunInput } from './enrichment-child';
 
 type EnrichmentModule = typeof import('../server/src/enrichment/index.js');
@@ -315,11 +319,25 @@ async function spawnChildStep(
   return run.runId;
 }
 
+/**
+ * Mid-run progress refresh. No batch is spawned while it runs, so it uses the
+ * stage cards' own quick count (get_job_stage_counts + stageCountsToStages)
+ * instead of the full countJobStageStats scan, which took about 80s on a
+ * 47k-domain job. finalizeStep still runs the full count once.
+ */
 async function reconcileStagesStep(input: ParentWorkflowInput) {
   'use step';
 
   const enrichment = await loadEnrichment();
-  await enrichment.runStageReconcile(input.jobId, input.agencyId);
+  await enrichment.reconcileJobStagesFromCounts(
+    input.jobId,
+    input.agencyId,
+    (counts, row) =>
+      stageCountsToStages(counts, row.stages, {
+        jobRunning: row.status === 'running' || row.status === 'queued',
+        job: stageCountsJobFromOptions(row.options),
+      })
+  );
 }
 
 async function finalizeStep(

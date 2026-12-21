@@ -415,6 +415,51 @@ export async function reconcileJobStagesLive(ctx, { domainPrepOnly = false } = {
 }
 
 /**
+ * Fold freshly mapped stages into the stored ones: only stages the job already
+ * shows, keeping each stage's recorded error, and never rewinding a count.
+ * @param {Record<string, any>} priorStages
+ * @param {Record<string, any>} mappedStages
+ */
+export function mergeLiveStageCounts(priorStages = {}, mappedStages = {}) {
+    const next = { ...priorStages };
+    for (const [stageKey, stage] of Object.entries(mappedStages || {})) {
+        const prior = priorStages[stageKey];
+        if (!prior || !stage) continue;
+        next[stageKey] = { ...prior, ...stage, error: prior.error ?? null };
+    }
+    return applyMonotonicStageCounts(priorStages, next);
+}
+
+/**
+ * Live refresh during a Vercel run, from get_job_stage_counts — the count the
+ * stage cards poll (about 0.3s on a 47k-domain job). countJobStageStats took
+ * about 80s there, and the parent starts no batches while this runs. Finalize
+ * still runs the full count once.
+ *
+ * `toStages(counts, row)` maps the payload to stages; the workflow passes the
+ * cards' own mapper (lib/enrichment/stageCounts.ts).
+ *
+ * @param {string} jobId
+ * @param {string} agencyId
+ * @param {(counts: Record<string, any>, row: Record<string, any>) => Record<string, any>} toStages
+ */
+export async function reconcileJobStagesFromCounts(jobId, agencyId, toStages) {
+    const { rows } = await pool.query(
+        `SELECT get_job_stage_counts($1) AS counts`,
+        [jobId]
+    );
+    const counts = rows[0]?.counts;
+    if (!counts) return {};
+
+    let stages = {};
+    await updateJobStagesLocked(jobId, agencyId, async (row) => {
+        stages = mergeLiveStageCounts(row.stages || {}, toStages(counts, row));
+        return stages;
+    });
+    return stages;
+}
+
+/**
  * Final reconcile — same spreadsheet counts, all stages marked completed.
  * @param {import('./context.js').EnrichmentContext} ctx
  */

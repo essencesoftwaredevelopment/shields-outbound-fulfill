@@ -10,7 +10,6 @@ import {
     finalizeWorkflowCancelled,
     finalizeWorkflowPaused
 } from './persist.js';
-import { syncStagesBeforeFinalize } from './stageProgress.js';
 import { reconcileJobStagesFromDb } from './reconcileStageCounts.js';
 
 /**
@@ -19,7 +18,8 @@ import { reconcileJobStagesFromDb } from './reconcileStageCounts.js';
 export async function runFinalize(ctx) {
     await setJobActivity(ctx.jobId, ctx.agencyId, 'Finalizing job results…');
 
-    await syncStagesBeforeFinalize(ctx.jobId, ctx.agencyId);
+    // One full count (about 80s on a 47k-domain job); a live count before it
+    // only repeated the same scan.
     const reconciledStages = await reconcileJobStagesFromDb(ctx);
     const row = await getJobById(ctx.jobId, ctx.agencyId);
 

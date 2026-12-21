@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { stageCountsToStages, type JobStageCounts } from '../stageCounts.ts';
+import { stageCountsJobFromOptions, stageCountsToStages, type JobStageCounts } from '../stageCounts.ts';
 
 /** RPC payload shape of the 500-domain shopping-audit validation job
  *  (1784821631329-6w6v5g): 110 matched → 110 signals → 110 checked,
@@ -278,5 +278,34 @@ describe('stageCountsToStages (monotonic stage status)', () => {
     assert.equal(stages.emailDiscovery?.status, 'completed');
     assert.equal(stages.verification?.status, 'running');
     assert.equal(stages.personalization?.status, 'running');
+  });
+});
+
+describe('stageCountsJobFromOptions', () => {
+  it('reads skip flags and the column mapping like the page does', () => {
+    const job = stageCountsJobFromOptions({
+      skipFounderFinder: true,
+      skipEmailFinder: true,
+      skipVerification: true,
+      personalizeFirstLine: true,
+      columnMapping: { domain: 'Domain', founder: '', email: ' Email ', emailStatus: '' },
+    });
+    assert.deepEqual(job, {
+      skipFounderFinder: true,
+      skipEmailFinder: true,
+      skipVerification: true,
+      personalizeFirstLine: true,
+      columnMapping: { domain: 'Domain', founder: '', email: 'Email', emailStatus: '' },
+    });
+  });
+
+  it('treats missing options as nothing skipped and no first lines', () => {
+    assert.deepEqual(stageCountsJobFromOptions(null), {
+      skipFounderFinder: false,
+      skipEmailFinder: false,
+      skipVerification: false,
+      personalizeFirstLine: false,
+      columnMapping: null,
+    });
   });
 });

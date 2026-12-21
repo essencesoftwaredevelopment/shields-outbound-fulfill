@@ -22,7 +22,13 @@ export { waitForRateLimit, createRateLimitHooks } from './rateLimit.js';
 export { runDomainPrep, listPendingDomainNames } from './domainPrep.js';
 export { reapStalledWorkflows } from './reapStalledWorkflows.js';
 export { runFinalize, runFinalizeError, handleWorkflowFailure } from './finalize.js';
-export { reconcileJobStagesFromDb, reconcileJobStagesLive, deriveStageStatus, resolveStageDenominators } from './reconcileStageCounts.js';
+export {
+    reconcileJobStagesFromDb,
+    reconcileJobStagesLive,
+    reconcileJobStagesFromCounts,
+    deriveStageStatus,
+    resolveStageDenominators
+} from './reconcileStageCounts.js';
 export {
     scheduleStageReconcile,
     runStageReconcile,
@@ -46,7 +52,6 @@ export {
     persistStageCostOnly,
     beginJobStage,
     finishJobStage,
-    resolveJobTotal,
-    syncStagesBeforeFinalize
+    resolveJobTotal
 } from './stageProgress.js';
 export { stageHasRemainingWork, listResumeStageDomainNames } from './stageWork.js';

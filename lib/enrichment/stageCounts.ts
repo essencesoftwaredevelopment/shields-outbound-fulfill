@@ -1,4 +1,5 @@
 import type { PipelineStageKey, PipelineStageState, PipelineStageStatus } from "@/lib/pipeline/types";
+import { columnMappingFromOptions } from "../pipeline/realtimeRow.ts";
 
 export type JobStageCounts = {
     jobId?: string;
@@ -74,6 +75,22 @@ function costSummary(stageKey: string, costs?: Record<string, number>) {
     const amount = num(costs?.[stageKey]);
     if (!(amount > 0)) return {};
     return { cost: Number(amount.toFixed(6)), Cost: `$${amount.toFixed(2)}` };
+}
+
+/**
+ * The `job` option of {@link stageCountsToStages}, read from a jobs row's options
+ * the same way the page reads them (realtimeRow.ts), so the server can map counts
+ * exactly like the stage cards do.
+ */
+export function stageCountsJobFromOptions(options: unknown) {
+    const o = options && typeof options === "object" ? (options as Record<string, unknown>) : {};
+    return {
+        skipFounderFinder: o.skipFounderFinder === true,
+        skipEmailFinder: o.skipEmailFinder === true,
+        skipVerification: o.skipVerification === true,
+        personalizeFirstLine: o.personalizeFirstLine === true,
+        columnMapping: columnMappingFromOptions(o),
+    };
 }
 
 /**

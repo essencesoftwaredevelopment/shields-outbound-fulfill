@@ -456,12 +456,3 @@ export async function finishJobStage(ctx, stageKey, batchSummary) {
     const { touchJobHeartbeat } = await import('./persist.js');
     await touchJobHeartbeat(ctx.jobId, ctx.agencyId).catch(() => {});
 }
-
-/**
- * Spreadsheet reconcile immediately before finalize.
- * @returns {Promise<Record<string, unknown>>}
- */
-export async function syncStagesBeforeFinalize(jobId, agencyId) {
-    const { runStageReconcile } = await import('./stageReconcileScheduler.js');
-    return runStageReconcile(jobId, agencyId);
-}

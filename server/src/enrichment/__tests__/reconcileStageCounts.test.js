@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
     deriveStageStatus,
     resolveStageDenominators,
-    applyMonotonicStageCounts
+    applyMonotonicStageCounts,
+    mergeLiveStageCounts
 } from '../reconcileStageCounts.js';
 
 const baseStats = {
@@ -119,5 +120,51 @@ describe('applyMonotonicStageCounts', () => {
         };
         const merged = applyMonotonicStageCounts(prior, next);
         assert.equal(merged.founders.progress.processed, 90);
+    });
+});
+
+describe('mergeLiveStageCounts', () => {
+    const prior = {
+        domainPrep: { status: 'completed', progress: { processed: 100 }, summary: { processable: 100 } },
+        founders: {
+            status: 'completed',
+            startedAt: 'a',
+            progress: { processed: 100 },
+            summary: { processed: 100, found: 90 },
+            error: null
+        },
+        personalization: {
+            status: 'running',
+            startedAt: 'b',
+            progress: { processed: 40 },
+            summary: { processed: 40 },
+            error: 'OpenAI credits ran out'
+        }
+    };
+
+    it('takes the fresh counts and keeps the stage error', () => {
+        const merged = mergeLiveStageCounts(prior, {
+            personalization: { status: 'running', progress: { processed: 60 }, summary: { processed: 60 }, error: null }
+        });
+        assert.equal(merged.personalization.progress.processed, 60);
+        assert.equal(merged.personalization.startedAt, 'b');
+        assert.equal(merged.personalization.error, 'OpenAI credits ran out');
+    });
+
+    it('adds no stage the job does not already show', () => {
+        const merged = mergeLiveStageCounts(prior, {
+            serperShopping: { status: 'running', progress: { processed: 5 } }
+        });
+        assert.equal(merged.serperShopping, undefined);
+    });
+
+    it('does not rewind a stage the quick count measures differently', () => {
+        // Founders skipped on upload: the quick count stamps none this run (0),
+        // the full count had 100. The stored stage stays as it was.
+        const merged = mergeLiveStageCounts(prior, {
+            founders: { status: 'pending', progress: { processed: 0 }, summary: { processed: 0 } }
+        });
+        assert.equal(merged.founders.status, 'completed');
+        assert.equal(merged.founders.progress.processed, 100);
     });
 });
