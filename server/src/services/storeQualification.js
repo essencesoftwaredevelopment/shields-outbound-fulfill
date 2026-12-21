@@ -6,7 +6,8 @@
  * Two plain GETs per store, made together:
  *   - /products.json  (Shopify's public product feed): what is sold, at what price
  *   - the homepage    : language, currency, what the buttons ask for, WhatsApp links
- * Either one alone is enough to judge. When neither can be read, Context.dev
+ * Either one alone is enough to judge. When the bare domain does not connect at
+ * all, both are tried again on www. When neither can be read, Context.dev
  * scrapes the homepage as markdown (needs the agency's key).
  * A store none of them can read is "unknown" (an error), never "not qualified".
  * Clear-cut cases are decided by rules in code (RULES, ruleVerdict) without asking the model.
@@ -50,6 +51,9 @@ const CLOSED_STATUSES = new Set([402, 423]);
 const SCRAPE_STATUSES = new Set([403, 429, 430, 'timeout']);
 
 const CONTEXT_DEV_WAIT_MS = 3_000;
+/** Extra tries after Context.dev rate-limits a scrape, and the longest single wait. */
+const MAX_SCRAPE_RETRIES = 3;
+const SCRAPE_RETRY_MAX_MS = 30_000;
 const DECISIONS_TIMEOUT_MS = 20_000;
 const DECISIONS_MAX_ATTEMPTS = 3;
 
@@ -542,12 +546,22 @@ export async function fetchStoreSignals(domain, { scrape = null } = {}) {
         ...extra
     });
 
-    const [productsRes, homeRes] = await Promise.all([
-        getWithBackoff(`https://${domain}/products.json?limit=${PRODUCT_SAMPLE}&${US_STOREFRONT}`, 'application/json', tally),
-        getWithBackoff(`https://${domain}/?${US_STOREFRONT}`, 'text/html', tally)
+    const read = (host) => Promise.all([
+        getWithBackoff(`https://${host}/products.json?limit=${PRODUCT_SAMPLE}&${US_STOREFRONT}`, 'application/json', tally),
+        getWithBackoff(`https://${host}/?${US_STOREFRONT}`, 'text/html', tally)
     ]);
+    let host = domain;
+    let [productsRes, homeRes] = await read(host);
     statuses.products = productsRes.status;
     statuses.home = homeRes.status;
+    // Many live stores only work on www: the bare domain has no DNS record or no
+    // certificate, so it fails before it could redirect there.
+    if (productsRes.status === 'error' && homeRes.status === 'error' && !domain.startsWith('www.')) {
+        host = `www.${domain}`;
+        [productsRes, homeRes] = await read(host);
+        statuses['www products'] = productsRes.status;
+        statuses['www home'] = homeRes.status;
+    }
     const products = productsRes.body ? productFacts(productsRes.body) : null;
     const homeFacts = homeRes.body ? homepageFacts(homeRes.body, homeRes.url) : null;
     const signals = buildSignals({ products, home: homeFacts, feedEmpty: isEmptyFeed(productsRes.body) });
@@ -567,7 +581,7 @@ export async function fetchStoreSignals(domain, { scrape = null } = {}) {
     const worthScraping = home.status === 200 || SCRAPE_STATUSES.has(home.status) || Number(home.status) >= 500;
     if (!scrape || !worthScraping) return done(null, null);
     try {
-        const { markdown, credits } = await scrape(`https://${domain}/`);
+        const { markdown, credits } = await scrape(`https://${host}/`);
         const fromMarkdown = signalsFromMarkdown(markdown);
         statuses.contextdev = fromMarkdown ? 'ok' : 'thin';
         return done(fromMarkdown, fromMarkdown ? 'contextdev' : null, { credits });
@@ -580,6 +594,26 @@ export async function fetchStoreSignals(domain, { scrape = null } = {}) {
 /** Context.dev scrape of a homepage, shaped for `fetchStoreSignals`' `scrape` option. */
 export function homepageScraper(apiKey) {
     return (url) => scrapeMarkdown({ url, apiKey, waitForMs: CONTEXT_DEV_WAIT_MS, includeLinks: true, tag: 'store-qualify' });
+}
+
+/**
+ * Run a Context.dev scrape, waiting and trying again when it is rate limited.
+ * Any other failure is thrown straight away.
+ *
+ * @template T
+ * @param {() => Promise<T>} run
+ * @param {{ wait?: (ms: number) => Promise<unknown> }} [opts]
+ * @returns {Promise<T>}
+ */
+export async function retryRateLimitedScrape(run, { wait = sleep } = {}) {
+    for (let attempt = 0; ; attempt += 1) {
+        try {
+            return await run();
+        } catch (err) {
+            if (err?.code !== 'RATE_LIMITED' || attempt >= MAX_SCRAPE_RETRIES) throw err;
+            await wait(jitter(Math.min(err.retryAfterMs || BACKOFF_BASE_MS * 2 ** attempt, SCRAPE_RETRY_MAX_MS)));
+        }
+    }
 }
 
 /**

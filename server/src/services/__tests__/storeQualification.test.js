@@ -13,7 +13,9 @@ import {
     bareStoreSigns,
     isEmptyFeed,
     signalsFromMarkdown,
-    buildQualifyRequest
+    buildQualifyRequest,
+    fetchStoreSignals,
+    retryRateLimitedScrape
 } from '../storeQualification.js';
 import {
     sanitizeStoreQualifyInput,
@@ -307,5 +309,86 @@ describe('store qualification page parsing', () => {
         const html = `<html><head><script type="application/ld+json">{"@context":"https://schema.org","@graph":{"@type":"Organization","foundingDate":"2014","name":"Acme"}}</script><script type="application/ld+json">{"@graph":1}</script></head><body><main><h1>Candles</h1><p>Hand poured in Portland.</p></main></body></html>`;
         const page = parseHomepage(html);
         assert.equal(page.facts.founded, '2014');
+    });
+});
+
+describe('store qualification www fallback', () => {
+    /** Replaces fetch with a map of host → handler; a missing host refuses the connection. */
+    async function withFetch(hosts, run) {
+        const real = globalThis.fetch;
+        const asked = [];
+        globalThis.fetch = async (url) => {
+            const { host, pathname } = new URL(url);
+            asked.push(host + pathname);
+            if (!hosts[host]) throw new TypeError('fetch failed');
+            return hosts[host](pathname);
+        };
+        try {
+            return { result: await run(), asked };
+        } finally {
+            globalThis.fetch = real;
+        }
+    }
+    const shop = (path) => new Response(path === '/products.json' ? feed(product('Cedar Candle')) : page({ body: SHOP_BODY }));
+
+    it('reads the store on www when the bare domain does not connect', async () => {
+        const { result } = await withFetch({ 'www.acme.com': shop }, () => fetchStoreSignals('acme.com'));
+        assert.equal(result.source, 'products');
+        assert.match(result.signals, /Cedar Candle/);
+        assert.deepEqual(result.statuses, { products: 'error', home: 'error', 'www products': 200, 'www home': 200 });
+    });
+
+    it('does not ask www when the bare domain answers, even with an error page', async () => {
+        const ok = await withFetch({ 'acme.com': shop }, () => fetchStoreSignals('acme.com'));
+        assert.equal(ok.asked.length, 2);
+        const missing = await withFetch({ 'acme.com': () => new Response('', { status: 404 }) }, () => fetchStoreSignals('acme.com'));
+        assert.equal(missing.asked.length, 2);
+        assert.equal(missing.result.signals, null);
+    });
+
+    it('stays unreadable, without a paid scrape, when neither address connects', async () => {
+        let scrapes = 0;
+        const scrape = async () => { scrapes += 1; return { markdown: '', credits: 1 }; };
+        const dead = await withFetch({}, () => fetchStoreSignals('acme.com', { scrape }));
+        assert.equal(dead.result.signals, null);
+        assert.equal(dead.asked.length, 4);
+        assert.equal(scrapes, 0);
+        const already = await withFetch({}, () => fetchStoreSignals('www.acme.com', { scrape }));
+        assert.equal(already.asked.length, 2);
+    });
+
+    it('scrapes the www address when that is the one that blocks us', async () => {
+        const urls = [];
+        const scrape = async (url) => { urls.push(url); return { markdown: '', credits: 1 }; };
+        await withFetch({ 'www.acme.com': () => new Response('', { status: 403 }) }, () => fetchStoreSignals('acme.com', { scrape }));
+        assert.deepEqual(urls, ['https://www.acme.com/']);
+    });
+});
+
+describe('store qualification Context.dev retries', () => {
+    const limited = (retryAfterMs) => Object.assign(new Error('Context.dev rate limited'), { code: 'RATE_LIMITED', retryAfterMs });
+
+    it('waits as long as Context.dev asks, capped, then succeeds', async () => {
+        const waits = [];
+        const answers = [limited(15_000), limited(600_000), null];
+        const result = await retryRateLimitedScrape(async () => {
+            const err = answers.shift();
+            if (err) throw err;
+            return 'page';
+        }, { wait: async (ms) => waits.push(ms) });
+        assert.equal(result, 'page');
+        assert.ok(waits[0] >= 15_000 && waits[0] <= 15_500);
+        assert.ok(waits[1] >= 30_000 && waits[1] <= 30_500);
+    });
+
+    it('gives up after three retries, and never retries other failures', async () => {
+        let calls = 0;
+        const wait = async () => {};
+        await assert.rejects(retryRateLimitedScrape(async () => { calls += 1; throw limited(1); }, { wait }), { code: 'RATE_LIMITED' });
+        assert.equal(calls, 4);
+        calls = 0;
+        const broke = Object.assign(new Error('out of credits'), { code: 'CREDIT_EXHAUSTED', fatal: true });
+        await assert.rejects(retryRateLimitedScrape(async () => { calls += 1; throw broke; }, { wait }), { code: 'CREDIT_EXHAUSTED' });
+        assert.equal(calls, 1);
     });
 });

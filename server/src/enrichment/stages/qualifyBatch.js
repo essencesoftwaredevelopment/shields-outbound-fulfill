@@ -1,4 +1,4 @@
-import { qualifyStore, homepageScraper } from '../../services/storeQualification.js';
+import { qualifyStore, homepageScraper, retryRateLimitedScrape } from '../../services/storeQualification.js';
 import { CONTEXT_DEV_DEFAULT_RPM } from '../../services/metaAds.js';
 import {
     listQualifyWork,
@@ -120,7 +120,10 @@ export async function runQualifyBatch(ctx, batchDomains, batchOpts = {}) {
         const scrape = async (url) => {
             if (scrapeDown) throw Object.assign(new Error('Context.dev fallback is off'), { code: 'off' });
             try {
-                return await runWithProviderLimit(ctx.agencyId, 'contextdev', () => rawScrape(url), { customRpm: contextDevRpm });
+                // Each try goes through our own gate again, so retries count towards the pace.
+                return await retryRateLimitedScrape(() =>
+                    runWithProviderLimit(ctx.agencyId, 'contextdev', () => rawScrape(url), { customRpm: contextDevRpm })
+                );
             } catch (err) {
                 if (err?.fatal) {
                     scrapeDown = true;
