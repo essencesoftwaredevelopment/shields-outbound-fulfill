@@ -122,7 +122,8 @@ export function applyLeadToBookingBody(body = {}, lead) {
         eventType: body.eventType ?? body.event_type ?? invitee.event_type,
         location: body.location,
         questionsAndAnswers: lead.domain
-            ? [...answers.filter((item) => !isWebsite(item)), { question: 'Website', answer: `https://${lead.domain}` }]
+            // First, so extra questions the event doesn't have still get a position of their own.
+            ? [{ question: 'Website', answer: `https://${lead.domain}` }, ...answers.filter((item) => !isWebsite(item))]
             : answers
     };
 }

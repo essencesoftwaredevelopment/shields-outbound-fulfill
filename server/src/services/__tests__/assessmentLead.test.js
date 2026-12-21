@@ -12,7 +12,7 @@ import {
     readLeadCode,
     unsignAssessmentLinks
 } from '../assessmentLead.js';
-import { parseBookingBody } from '../calendlyBooking.js';
+import { mapAnswersToEventQuestions, parseBookingBody } from '../calendlyBooking.js';
 import { resolveTemplateVars, varsForDelivery } from '../followUpSender.js';
 import { ESSENCE_RETENTION_AGENCY_ID } from '../resendScope.js';
 import { env } from '../../config/env.js';
@@ -80,7 +80,15 @@ test('a lead booking uses our details over anything sent', () => {
     assert.equal(parsed.name, 'Ada King Lovelace');
     assert.equal(parsed.firstName, 'Ada');
     assert.equal(parsed.timezone, 'America/Toronto');
-    assert.deepEqual(parsed.answers.map((a) => [a.question, a.answer]), [['Phone', '+1 416 555 0100'], ['Website', 'https://acme.com']]);
+    assert.deepEqual(parsed.answers.map((a) => [a.question, a.answer]), [['Website', 'https://acme.com'], ['Phone', '+1 416 555 0100']]);
+});
+
+test('an extra question never shares a position with a real one', () => {
+    const { questionsAndAnswers } = applyLeadToBookingBody({
+        questionsAndAnswers: [{ question: 'Phone', answer: '1' }, { question: 'Revenue', answer: '2' }, { question: 'Assessment answers', answer: '3' }]
+    }, LEAD);
+    const mapped = mapAnswersToEventQuestions(questionsAndAnswers, ['Phone', 'Website', 'Revenue'].map((name, position) => ({ name, position, enabled: true })));
+    assert.deepEqual(mapped.map((row) => [row.position, row.question]), [[0, 'Phone'], [1, 'Website'], [2, 'Revenue'], [3, 'Assessment answers']]);
 });
 
 test('a lead with no name on file can send one', () => {
