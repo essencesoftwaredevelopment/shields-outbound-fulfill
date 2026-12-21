@@ -62,6 +62,8 @@ export const env = {
     STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET || '',
     CALENDLY_PAT: process.env.CALENDLY_PAT || process.env.CALENDLY_API_KEY || '',
     CALENDLY_WEBHOOK_SECRET: process.env.CALENDLY_WEBHOOK_SECRET || '',
+    // Signs lead codes in Klaviyo assessment links. Changing it breaks links already sent.
+    ASSESSMENT_LINK_SECRET: process.env.ASSESSMENT_LINK_SECRET || '',
     RESEND_API_KEY: process.env.RESEND_API_KEY || '',
     RESEND_WEBHOOK_SECRET: process.env.RESEND_WEBHOOK_SECRET || '',
     PERSONALIZATION_FILTER_B2B: process.env.PERSONALIZATION_FILTER_B2B

@@ -16,6 +16,8 @@
 import { pool } from '../config/db.js';
 import { buildInstantlyForwardPayload, sendInstantlyForward, sendInstantlyReply } from './instantlyState.js';
 import { doNotEmailSql, isContactDoNotEmail } from './doNotEmail.js';
+import { buildAssessmentUrl, unsignAssessmentLinks } from './assessmentLead.js';
+import { isEssenceRetentionClient } from './resendScope.js';
 import crypto from 'crypto';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -269,7 +271,9 @@ export function varsForDelivery(vars, delivery) {
     return {
         ...next,
         booking_url: buildEssenceBookingUrl(next),
-        offer_url: buildEssenceOfferUrl(next, { utmCampaign: 'acq_build_offer' })
+        offer_url: buildEssenceOfferUrl(next, { utmCampaign: 'acq_build_offer' }),
+        // The code would book the call as the lead, so a colleague gets the plain page.
+        assessment_url: unsignAssessmentLinks(vars.assessment_url)
     };
 }
 
@@ -480,10 +484,12 @@ export async function resolveTemplateVars(db, contactId, campaignId, options = {
     const { clientId = null, emailAccount = null } = options;
     const [contactRow, insightsRow, campaignRow, emailAccountRow] = await Promise.all([
         db.query(
-            `SELECT c.full_name, c.email, c.role_type,
-                    co.domain_normalized AS company_domain
+            `SELECT c.full_name, c.email, c.role_type, c.agency_id,
+                    co.domain_normalized AS company_domain,
+                    cl.slug AS client_slug
              FROM contacts c
              LEFT JOIN companies co ON co.id = c.company_id
+             LEFT JOIN clients cl ON cl.id = c.client_id
              WHERE c.id = $1`,
             [contactId]
         ),
@@ -540,7 +546,11 @@ export async function resolveTemplateVars(db, contactId, campaignId, options = {
     return {
         ...vars,
         booking_url: buildEssenceBookingUrl(vars),
-        offer_url: buildEssenceOfferUrl(vars, { utmCampaign: 'acq_build_offer' })
+        offer_url: buildEssenceOfferUrl(vars, { utmCampaign: 'acq_build_offer' }),
+        // Signed with the contact id, so only for the client the page belongs to.
+        assessment_url: isEssenceRetentionClient({ agencyId: contact.agency_id, clientSlug: contact.client_slug })
+            ? buildAssessmentUrl(contactId)
+            : ''
     };
 }
 

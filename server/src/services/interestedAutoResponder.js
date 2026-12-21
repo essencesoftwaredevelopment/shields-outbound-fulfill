@@ -42,6 +42,7 @@ import {
     deliveryPromptBlock,
     serializeDelivery
 } from './draftDelivery.js';
+import { pinAssessmentLinks, unsignAssessmentLinks } from './assessmentLead.js';
 
 const DEFAULT_MODEL = String(process.env.INTERESTED_AUTORESPONDER_MODEL || 'gpt-5.5').trim() || 'gpt-5.5';
 const REVIEW_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -1144,7 +1145,10 @@ export async function generateDraftReply({
     const content = response.choices?.[0]?.message?.content || '';
     return {
         model: response.model || DEFAULT_MODEL,
-        renderedText: applyReplyLinkPlaceholders(String(content).trim(), { auditUrl: previewUrl }),
+        renderedText: pinAssessmentLinks(
+            applyReplyLinkPlaceholders(String(content).trim(), { auditUrl: previewUrl }),
+            systemPrompt
+        ),
         previewUrl: previewUrl || null,
         agentTrace: null,
         delivery
@@ -1210,7 +1214,10 @@ async function generateAgentDraftReply({
     const finalPreviewUrl = result.previewUrl || previewUrl || null;
     return {
         model: result.model,
-        renderedText: applyReplyLinkPlaceholders(result.reply, { auditUrl: finalPreviewUrl }),
+        renderedText: pinAssessmentLinks(
+            applyReplyLinkPlaceholders(result.reply, { auditUrl: finalPreviewUrl }),
+            effectiveSystemPrompt
+        ),
         previewUrl: finalPreviewUrl,
         agentTrace: result.trace
     };
@@ -2844,6 +2851,7 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
         const fallbackUrl = await resolveDraftFallbackCtaUrl(draft);
         renderedHtml = stripForeignAuditLinks(renderedHtml, { fallbackUrl });
     }
+    if (sendMode === 'forward') renderedHtml = unsignAssessmentLinks(renderedHtml);
     const outgoingText = normalizeOutgoingReplyText(renderedHtml);
     const isHtml = /<\/?[a-z][\s\S]*>/i.test(renderedHtml);
     const outgoingHtml = isHtml ? decodeBasicHtmlEntities(renderedHtml) : plainTextToHtml(outgoingText);

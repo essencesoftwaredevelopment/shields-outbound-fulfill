@@ -4,6 +4,7 @@
  * so with its stricter `followUp` rules. The agent reads the thread, researches
  * the store and decides whether to send, skip this touch or end the sequence.
  */
+import { pinAssessmentLinks } from '../assessmentLead.js';
 import { pool } from '../../config/db.js';
 import {
     callPopupFormGenerate,
@@ -93,7 +94,7 @@ export async function runFollowUpAgent({
         systemPrompt: promptConfig?.system_prompt || ''
     }).canGenerateEssenceStorePreview;
 
-    return runReplyAgent({
+    const result = await runReplyAgent({
         openaiKey: settings.openaiKey,
         instructions: assembleFollowUpAgentInstructions(systemPrompt),
         input: assembleFollowUpAgentInput({
@@ -125,4 +126,7 @@ export async function runFollowUpAgent({
         followUp: true,
         validateReply: validateFollowUpAgentReply
     });
+    return result?.reply
+        ? { ...result, reply: pinAssessmentLinks(result.reply, `${systemPrompt}\n${vars.assessment_url || ''}`) }
+        : result;
 }
