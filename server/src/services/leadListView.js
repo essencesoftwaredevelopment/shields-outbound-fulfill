@@ -123,6 +123,8 @@ export function mapLeadListRow(row, { tableView = false } = {}) {
         confidence: row.confidence,
         lastContactedAt: row.last_contacted_at,
         firstLine: row.personalization_first_line,
+        // Lead lookup only, like the provenance fields below.
+        firstLineCompletedAt: row.personalization_completed_at ?? null,
         jobId: row.job_id,
         // Provenance (lead lookup only): 'trykitt' | 'enrow' | 'csv' | 'self_hosted' | null (legacy / unknown).
         emailSource: row.email_source ?? null,

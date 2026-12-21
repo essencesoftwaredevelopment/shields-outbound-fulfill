@@ -78,6 +78,12 @@ export const LEAD_ACTIVITY_EVENT_TYPES = [
         kind: 'timestamp',
         column: 'c.email_verify_completed_at'
     }),
+    shieldsEvent('first_line_written', 'First line written', { kind: 'first_line_written' }),
+    // Stamped on every lead the step ran on, including those that got no line.
+    shieldsEvent('first_line_completed', 'First line run completed', {
+        kind: 'timestamp',
+        column: 'c.personalization_completed_at'
+    }),
     shieldsEvent('added_to_campaign', 'Added to campaign', {
         kind: 'campaign_add'
     }),
@@ -604,6 +610,15 @@ function founderHasValidNameSql() {
     )`;
 }
 
+/** Failed runs can leave these markers in the column; they are not a line. */
+function firstLineUsableSql() {
+    return `(
+        c.personalization_first_line IS NOT NULL
+        AND BTRIM(c.personalization_first_line) <> ''
+        AND LOWER(BTRIM(c.personalization_first_line)) NOT IN ('[generation failed]', 'invalid')
+    )`;
+}
+
 function shoppingAuditOccurredSql(timeframe, bindParam) {
     // LIMIT 1 keeps a "zero times" NOT EXISTS as one probe. Without it the
     // planner hashes every observation row before the page can stop.
@@ -631,6 +646,11 @@ function unaryOccurredSql(parsed, bindParam) {
     if (parsed.kind === 'founder_found') {
         if (parsed.timeframe.kind === 'over_all_time') return founderHasValidNameSql();
         return `(${founderHasValidNameSql()} AND ${timestampOccurredSql('c.founder_find_completed_at', parsed.timeframe, bindParam)})`;
+    }
+    if (parsed.kind === 'first_line_written') {
+        // Lines from before the timestamp existed only count over all time.
+        if (parsed.timeframe.kind === 'over_all_time') return firstLineUsableSql();
+        return `(${firstLineUsableSql()} AND ${timestampOccurredSql('c.personalization_completed_at', parsed.timeframe, bindParam)})`;
     }
     if (parsed.kind === 'shopping_audit') {
         return shoppingAuditOccurredSql(parsed.timeframe, bindParam);

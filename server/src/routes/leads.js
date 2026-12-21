@@ -3559,6 +3559,7 @@ router.get('/leads/lookup', verifyFirebaseToken, async (req, res) => {
                 c.email_find_completed_at,
                 c.email_verify_completed_at,
                 c.founder_find_completed_at,
+                c.personalization_completed_at,
                 c.email_source,
                 c.email_verify_source,
                 c.enrow_find_attempted_at,

@@ -15,6 +15,7 @@ const fullRow = {
     founder_find_completed_at: '2026-01-03T00:00:00.000Z',
     last_contacted_at: '2026-02-01T00:00:00.000Z',
     personalization_first_line: 'Loved the launch.',
+    personalization_completed_at: '2026-01-04T00:00:00.000Z',
     job_id: 'job-1',
     phone: ' +15705551234 ',
     phone_country: 'US',
@@ -123,6 +124,7 @@ describe('mapLeadListRow', () => {
         const mapped = mapLeadListRow(fullRow);
         assert.equal(mapped.roleType, 'instantly_lead');
         assert.equal(mapped.firstLine, 'Loved the launch.');
+        assert.equal(mapped.firstLineCompletedAt, '2026-01-04T00:00:00.000Z');
         assert.equal(mapped.phone, '+15705551234');
         assert.equal(mapped.phoneCountry, 'US');
         assert.equal(mapped.phoneStatus, 'found');

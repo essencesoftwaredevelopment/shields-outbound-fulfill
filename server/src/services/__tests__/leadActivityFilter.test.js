@@ -283,6 +283,42 @@ describe('buildLeadActivityFilterSql', () => {
         assert.doesNotMatch(sql, /contact_instantly_events/);
     });
 
+    it('dates a written first line by its timestamp and ignores failure markers', () => {
+        const { params, bindParam } = bindTracker();
+        const sql = buildLeadActivityFilterSql(
+            'at_least_once',
+            validValue({ eventType: 'first_line_written' }),
+            bindParam
+        );
+        assert.match(sql, /c\.personalization_first_line IS NOT NULL/);
+        assert.match(sql, /NOT IN \('\[generation failed\]', 'invalid'\)/);
+        assert.match(sql, /c\.personalization_completed_at >= NOW\(\)/);
+        assert.deepEqual(params, [30]);
+    });
+
+    it('counts first lines without a timestamp over all time', () => {
+        const { params, bindParam } = bindTracker();
+        const sql = buildLeadActivityFilterSql(
+            'zero_times',
+            JSON.stringify({ eventType: 'first_line_written', timeframe: { kind: 'over_all_time' } }),
+            bindParam
+        );
+        assert.match(sql, /^NOT \(/);
+        assert.doesNotMatch(sql, /personalization_completed_at/);
+        assert.deepEqual(params, []);
+    });
+
+    it('matches a completed first-line run whether or not it wrote a line', () => {
+        const { bindParam } = bindTracker();
+        const sql = buildLeadActivityFilterSql(
+            'at_least_once',
+            validValue({ eventType: 'first_line_completed' }),
+            bindParam
+        );
+        assert.match(sql, /c\.personalization_completed_at IS NOT NULL/);
+        assert.doesNotMatch(sql, /personalization_first_line/);
+    });
+
     it('matches shopping audit run against ad_observations', () => {
         const { bindParam } = bindTracker();
         const sql = buildLeadActivityFilterSql(

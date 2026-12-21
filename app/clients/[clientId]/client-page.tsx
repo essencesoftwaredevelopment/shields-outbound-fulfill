@@ -167,6 +167,8 @@ type Lead = {
     emailFindCompletedAt?: string;
     emailVerifyCompletedAt?: string;
     founderFindCompletedAt?: string;
+    /** Last first-line run on this lead; also set when that run wrote no line. */
+    firstLineCompletedAt?: string;
     /** Who found / verified the email: 'trykitt' | 'enrow' | 'csv' | 'self_hosted'; empty = legacy / unknown. */
     emailSource?: string;
     emailVerifySource?: string;
@@ -661,6 +663,12 @@ function getEmailVerifySource(lead: { emailSource?: string; emailVerifySource?: 
     return label ? { label, detail: null } : null;
 }
 
+/** Failed runs can leave these markers in the first-line column; they are not a line. */
+function hasUsableFirstLine(firstLine?: string | null) {
+    const text = (firstLine || '').trim().toLowerCase();
+    return Boolean(text) && text !== 'invalid' && text !== '[generation failed]';
+}
+
 const ACTIVE_INSTANTLY_SYNC_STATUSES = new Set(['queued', 'running', 'cancelling']);
 const INSTANTLY_SYNC_POLL_MS = 5000;
 
@@ -953,6 +961,7 @@ function getActivitySourceLogo(event: {
         || type === 'email_found'
         || type === 'email_verified'
         || type === 'email_not_found'
+        || type === 'first_line_written'
         || type === 'interest_status_set'
         || type === 'interested_reply_sent'
         || type === 'manual_reply_sent'
@@ -4463,6 +4472,7 @@ export default function ClientPage() {
         emailFindCompletedAt: row.emailFindCompletedAt || "",
         emailVerifyCompletedAt: row.emailVerifyCompletedAt || "",
         founderFindCompletedAt: row.founderFindCompletedAt || "",
+        firstLineCompletedAt: row.firstLineCompletedAt || "",
         emailSource: row.emailSource || "",
         emailVerifySource: row.emailVerifySource || "",
         enrowFindAttemptedAt: row.enrowFindAttemptedAt || "",
@@ -16945,6 +16955,24 @@ export default function ClientPage() {
                                             });
                                         }
 
+                                        // First line event
+                                        if (selectedLead.firstLineCompletedAt && hasUsableFirstLine(selectedLead.firstLine)) {
+                                            syntheticEvents.push({
+                                                id: 'syn-first-line',
+                                                event_type: 'first_line_written',
+                                                displayLabel: 'First line written',
+                                                event_timestamp: selectedLead.firstLineCompletedAt,
+                                                campaign_name: null,
+                                                lead_email: selectedLead.email || null,
+                                                message_text: null,
+                                                reply_text_snippet: null,
+                                                reply_category: null,
+                                                subtitle: enrichmentJobSubtitle,
+                                                source: 'shields',
+                                                synthetic: true,
+                                            });
+                                        }
+
                                         for (const campaign of (selectedLead.campaignsData || [])) {
                                             const leadStatusNorm = (campaign.leadStatus || '').toLowerCase().replace(/[_ ]+/g, ' ').trim();
                                             const interestNorm = (campaign.interestStatus || '').toLowerCase().replace(/[_ ]+/g, ' ').trim();
@@ -17035,7 +17063,7 @@ export default function ClientPage() {
                                                             ? 'var(--app-success-solid)'
                                                             : evt.event_type === 'email_not_found'
                                                                 ? 'var(--app-text-ghost)'
-                                                                : evt.event_type === 'email_verified'
+                                                                : evt.event_type === 'email_verified' || evt.event_type === 'first_line_written'
                                                                     ? 'var(--app-info-solid)'
                                                                     : isDayN
                                                                         ? 'var(--app-success-solid)'
