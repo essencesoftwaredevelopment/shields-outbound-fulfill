@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabase/client";
+import { pollUntilStopped } from "@/lib/hooks/pollUntilStopped";
 import {
     stageCountsToStages,
     type JobStageCounts,
@@ -22,7 +23,9 @@ export type JobStageCountsUpdate = {
  * deprecated write path (large-value updates were a row-lock hotspot) and its
  * stored values are stale for workflow runs, so the UI must never rely on it.
  *
- * Polls on an interval while the job is active; when the job is idle
+ * Polls while the job is active, each time waiting for the last answer first
+ * (big jobs take longer than the interval, and overlapping calls slow each other
+ * down); when the job is idle
  * (completed / paused / failed) the counts are static, so it takes a single
  * snapshot instead. A status flip (e.g. auto-resume) re-runs the effect and
  * resumes polling.
@@ -83,22 +86,18 @@ export function useJobStageCounts(
             });
         };
 
-        void tick();
-
         // Idle jobs (completed/paused/failed) have static counts — one snapshot.
         if (!jobRunning) {
+            void tick();
             return () => {
                 cancelled = true;
             };
         }
 
-        const timer = setInterval(() => {
-            void tick();
-        }, intervalMs);
-
+        const stopPolling = pollUntilStopped(tick, intervalMs);
         return () => {
             cancelled = true;
-            clearInterval(timer);
+            stopPolling();
         };
     }, [enabled, jobId, intervalMs, jobRunning, jobCompleted]);
 }
