@@ -9,6 +9,7 @@ import { shouldRetryHttpOrNetwork } from '../utils/transientNetwork.js';
 import { startJobControlPoll, createStopGate } from '../enrichment/jobControlPoll.js';
 import { DEFAULT_PRICING } from '../utils/pricing.js';
 import { DEFAULT_FOUNDER_EXTRACT_MODEL } from './aiModels.js';
+import { createOpenAiCreditsError, isOpenAiCreditsError } from './openaiCredits.js';
 import {
     FOUNDER_EXTRACT_INSTRUCTIONS,
     FOUNDER_EXTRACT_SCHEMA,
@@ -208,7 +209,8 @@ async function withRetry(fn, label, shouldBackoff = () => true, logger = () => {
             const inferredType = payloadErr?.type;
             const insufficientQuota =
                 (status === 429 && /quota/i.test(msg || '')) ||
-                inferredType === 'insufficient_quota';
+                inferredType === 'insufficient_quota' ||
+                isOpenAiCreditsError(err);
 
             if (insufficientQuota) {
                 err.isQuotaExceeded = true;
@@ -683,8 +685,8 @@ export async function runFounderFinder({
                             }
                         } catch (err) {
                             if (err?.isQuotaExceeded) {
-                                fatalQuotaError = fatalQuotaError || err;
-                                throw err;
+                                fatalQuotaError = fatalQuotaError || createOpenAiCreditsError('the founder lookup');
+                                throw fatalQuotaError;
                             }
                             const recoverableClientError = isRecoverableLookupFailure(err);
 

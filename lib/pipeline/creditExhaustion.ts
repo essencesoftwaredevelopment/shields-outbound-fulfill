@@ -1,6 +1,7 @@
-/** Detect TryKitt credit-exhaustion pauses so the UI can keep a resumable notice. */
+/** Detect credit-exhaustion pauses (TryKitt, OpenAI) so the UI can keep a resumable notice. */
 
 export const TRYKITT_CREDITS_URL = "https://trykitt.ai";
+export const OPENAI_CREDITS_URL = "https://platform.openai.com/settings/organization/billing/";
 
 const CREDIT_EXHAUSTION_PATTERN =
   /out of credits|add credits to trykitt|credit.?exhaust/i;
@@ -17,14 +18,30 @@ export type CreditExhaustionJobLike = {
   stages?: Record<string, { error?: string | null } | undefined> | null;
 };
 
-/** True when a job row carries a TryKitt out-of-credits message. */
-export function isCreditExhaustedJob(job: CreditExhaustionJobLike | null | undefined): boolean {
-  if (!job) return false;
-  if (isCreditExhaustionText(job.error) || isCreditExhaustionText(job.activityMessage)) {
-    return true;
+export type CreditProvider = { name: string; url: string; work: string };
+
+/** Which account ran out, and what is left to finish once it is topped up. */
+export function creditProviderFromText(value: unknown): CreditProvider {
+  if (typeof value === "string" && /openai/i.test(value)) {
+    return {
+      name: "OpenAI",
+      url: OPENAI_CREDITS_URL,
+      work: /founder/i.test(value) ? "the founder lookup" : "first lines",
+    };
   }
-  if (!job.stages) return false;
-  return Object.values(job.stages).some((stage) => isCreditExhaustionText(stage?.error));
+  return { name: "TryKitt", url: TRYKITT_CREDITS_URL, work: "email discovery" };
+}
+
+/** The job's out-of-credits message, wherever it was stored. */
+export function creditExhaustionMessage(job: CreditExhaustionJobLike | null | undefined): string | null {
+  if (!job) return null;
+  const candidates = [job.error, job.activityMessage, ...Object.values(job.stages ?? {}).map((stage) => stage?.error)];
+  return candidates.find((text): text is string => isCreditExhaustionText(text)) ?? null;
+}
+
+/** True when a job row carries an out-of-credits message. */
+export function isCreditExhaustedJob(job: CreditExhaustionJobLike | null | undefined): boolean {
+  return creditExhaustionMessage(job) !== null;
 }
 
 /**

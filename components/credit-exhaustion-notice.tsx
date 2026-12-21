@@ -1,9 +1,11 @@
 "use client";
 
 import { CircleAlert } from "lucide-react";
-import { TRYKITT_CREDITS_URL } from "@/lib/pipeline/creditExhaustion";
+import { creditProviderFromText } from "@/lib/pipeline/creditExhaustion";
 
 type CreditExhaustionNoticeProps = {
+  /** The job's out-of-credits error: says which provider to top up. */
+  message?: string | null;
   fileName?: string | null;
   selected: boolean;
   resuming?: boolean;
@@ -13,6 +15,7 @@ type CreditExhaustionNoticeProps = {
 };
 
 export function CreditExhaustionNotice({
+  message,
   fileName,
   selected,
   resuming = false,
@@ -21,6 +24,7 @@ export function CreditExhaustionNotice({
   onOpenJob,
 }: CreditExhaustionNoticeProps) {
   const jobLabel = fileName?.trim() || "This job";
+  const provider = creditProviderFromText(message);
 
   return (
     <div
@@ -35,9 +39,9 @@ export function CreditExhaustionNotice({
         aria-hidden="true"
       />
       <div className="credit-exhaustion-notice__body">
-        <p className="credit-exhaustion-notice__title">TryKitt credits exhausted</p>
+        <p className="credit-exhaustion-notice__title">{provider.name} credits exhausted</p>
         <p className="credit-exhaustion-notice__text">
-          {jobLabel} is paused. Add credits, then resume to finish email discovery.
+          {jobLabel} is paused. Add credits, then resume to finish {provider.work}.
         </p>
       </div>
       <div className="credit-exhaustion-notice__actions">
@@ -61,7 +65,7 @@ export function CreditExhaustionNotice({
         ) : null}
         <a
           className="credit-exhaustion-notice__btn credit-exhaustion-notice__btn--ghost"
-          href={TRYKITT_CREDITS_URL}
+          href={provider.url}
           target="_blank"
           rel="noopener noreferrer"
         >

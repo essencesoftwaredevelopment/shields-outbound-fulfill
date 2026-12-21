@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  creditExhaustionMessage,
+  creditProviderFromText,
   isCreditExhaustedJob,
   isCreditExhaustionText,
   shouldShowCreditExhaustionNotice,
@@ -79,5 +81,23 @@ describe("isCreditExhaustedJob", () => {
       }),
       true
     );
+  });
+});
+
+describe("OpenAI out of credits", () => {
+  const error =
+    'Step "step//./workflows/enrichment-child//personalizationStep" failed after 2 retries: OpenAI is out of credits — add credits and resume the job to finish first lines.';
+
+  it("shows the notice and names OpenAI, not TryKitt", () => {
+    const job = { paused: true, status: "running", error };
+    assert.equal(shouldShowCreditExhaustionNotice(job), true);
+    const provider = creditProviderFromText(creditExhaustionMessage(job));
+    assert.equal(provider.name, "OpenAI");
+    assert.equal(provider.work, "first lines");
+    assert.match(provider.url, /platform\.openai\.com/);
+  });
+
+  it("keeps TryKitt for TryKitt messages", () => {
+    assert.equal(creditProviderFromText("Add Credits to TryKitt").name, "TryKitt");
   });
 });

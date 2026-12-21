@@ -13,6 +13,7 @@ import OpenAI from 'openai';
 import { parseHomepage, parseAboutPage, productsText, findAboutUrl, factsText, homepageText } from './parse.js';
 import { SYSTEM_PROMPT, REMINDER, RESPONSE_FORMAT } from './prompt.js';
 import { checkLine } from './checks.js';
+import { isOpenAiCreditsError } from '../../openaiCredits.js';
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const FETCH_TIMEOUT_MS = 10_000;
@@ -71,6 +72,7 @@ export function createSiteOpener({ apiKey, model, log, usage }) {
             usage.calls += 1;
             return JSON.parse(completion.choices?.[0]?.message?.content || 'null');
         } catch (err) {
+            if (isOpenAiCreditsError(err)) throw err;
             const status = Number(err?.status || 0);
             if ((status === 429 || status >= 500) && attempt < 3) {
                 await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt + Math.random() * 500));

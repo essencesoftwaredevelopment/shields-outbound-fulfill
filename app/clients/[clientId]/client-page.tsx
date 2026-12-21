@@ -54,6 +54,7 @@ import {
     type StoreQualifyJobState,
 } from "@/lib/pipeline/types";
 import {
+    creditExhaustionMessage,
     isCreditExhaustionText,
     shouldShowCreditExhaustionNotice,
 } from "@/lib/pipeline/creditExhaustion";
@@ -10139,6 +10140,7 @@ export default function ClientPage() {
 
                     {creditExhaustedJob && (
                         <CreditExhaustionNotice
+                            message={creditExhaustionMessage(creditExhaustedJob)}
                             fileName={creditExhaustedJob.fileName}
                             selected={jobState?.id === creditExhaustedJob.id}
                             resuming={pausingJob && jobState?.paused === true}
@@ -11737,6 +11739,7 @@ export default function ClientPage() {
                                                             <div onClick={(event) => event.stopPropagation()}>
                                                                 <CreditExhaustionNotice
                                                                     compact
+                                                                    message={creditExhaustionMessage(job)}
                                                                     fileName={job.fileName}
                                                                     selected={jobState?.id === job.id}
                                                                     resuming={pausingJob && jobState?.id === job.id && jobState?.paused === true}

@@ -4,6 +4,7 @@ import { stringify as csvStringify } from 'csv-stringify';
 import OpenAI from 'openai';
 import http from 'http';
 import https from 'https';
+import { createOpenAiCreditsError, isOpenAiCreditsError } from '../../openaiCredits.js';
 
 async function readRows(inputCsv, { requireEmail }) {
     const rows = [];
@@ -149,6 +150,7 @@ One sentence under 220 characters starting with “I was looking around the site
                 founder_name: founder
             });
         } catch (err) {
+            if (isOpenAiCreditsError(err)) throw createOpenAiCreditsError('first lines');
             log?.(`Agency personalization failed for ${domain}: ${err.message}`);
         }
     };

@@ -272,9 +272,10 @@ async function runStage(job, stageKey, handler) {
         
         // Check for credit exhaustion error
         if (err?.code === 'CREDIT_EXHAUSTED') {
+            const creditMessage = /openai/i.test(message) ? message : 'Add Credits to TryKitt';
             console.log(`[${job.id}] [${logTimestamp()}] Credit exhausted at stage ${stageKey}, pausing job`);
-            updateStage(job, stageKey, { status: 'error', error: 'Add Credits to TryKitt' });
-            await pauseJobWithError(job, 'Add Credits to TryKitt');
+            updateStage(job, stageKey, { status: 'error', error: creditMessage });
+            await pauseJobWithError(job, creditMessage);
             throw createJobPausedError('Job paused due to credit exhaustion');
         }
         

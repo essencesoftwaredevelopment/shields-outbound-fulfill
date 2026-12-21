@@ -1,4 +1,5 @@
 import type { AutoInstantlyJobState, MetaAdsJobState, PipelineJob, PipelineStageKey, PipelineStageState, StoreQualifyJobState } from "@/lib/pipeline/types";
+import { creditProviderFromText } from "./creditExhaustion.ts";
 
 /**
  * What a Pipeline-tab stage card shows. Every card has the same anatomy — one
@@ -101,7 +102,7 @@ export function buildStageCardModel(
   if (status === "error") {
     return {
       ...base,
-      detail: base.creditExhausted ? "Out of TryKitt credits — add credits, then resume." : stage?.error || "Stage failed",
+      detail: base.creditExhausted ? `Out of ${creditProviderFromText(stage?.error).name} credits — add credits, then resume.` : stage?.error || "Stage failed",
     };
   }
 

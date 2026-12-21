@@ -15,6 +15,7 @@ import {
 } from '../productFetchConfig.js';
 import { DEFAULT_PERSONALIZATION_MODEL, personalizationCostUsd } from '../../aiModels.js';
 import { createSiteOpener, SITE_OPENER_CONCURRENCY } from '../siteOpener/index.js';
+import { createOpenAiCreditsError, isOpenAiCreditsError } from '../../openaiCredits.js';
 
 const dnsResolve4 = promisify(dns.resolve4);
 const dnsResolveCname = promisify(dns.resolveCname);
@@ -595,6 +596,7 @@ async function personalizeWithNewPromptFromShopify({
             backoffMs = Math.max(0, backoffMs - 100);
             return completion;
         } catch (err) {
+            if (isOpenAiCreditsError(err)) throw err;
             const message = String(err?.message || '');
             const messageLower = message.toLowerCase();
             const statusCode = Number(err?.status || 0);
@@ -768,11 +770,18 @@ async function personalizeWithNewPromptFromShopify({
         };
     };
 
+    // Once OpenAI has no credits, stop starting rows: they stay queued for Resume.
+    let outOfCredits = false;
     await Promise.all(rows.map((row) => llmLimit(async () => {
+        if (outOfCredits) return;
         let result = null;
         try {
             result = await runRow(row);
         } catch (err) {
+            if (isOpenAiCreditsError(err)) {
+                outOfCredits = true;
+                return;
+            }
             failed += 1;
             log?.(`New prompt row failed: ${err?.message || err || 'Unknown error'}`);
         }
@@ -815,6 +824,7 @@ async function personalizeWithNewPromptFromShopify({
     if (onBatch) {
         await flushBatch(true);
     }
+    if (outOfCredits) throw createOpenAiCreditsError('first lines');
 
     const estimatedCost = personalizationCostUsd(model, totalInputTokens, totalOutputTokens);
     reportPersonalizationProgress(log, processed, rows.length, {
@@ -890,7 +900,10 @@ async function personalizeFromSite({
     const limit = createConcurrencyLimit(concurrency);
     reportPersonalizationProgress(log, 0, rows.length, { phase: 'generating' });
 
+    // Once OpenAI has no credits, stop starting rows: they stay queued for Resume.
+    let outOfCredits = false;
     await Promise.all(rows.map((row) => limit(async () => {
+        if (outOfCredits) return;
         if (checkpoint) await checkpoint();
         const domain = normalizeHostname(row.domain || '');
         if (!domain) return;
@@ -898,6 +911,10 @@ async function personalizeFromSite({
         try {
             result = await opener(domain);
         } catch (err) {
+            if (isOpenAiCreditsError(err)) {
+                outOfCredits = true;
+                return;
+            }
             failed += 1;
             log?.(`Site opener failed for ${domain}: ${err?.message || err}`);
             result = null;
@@ -930,6 +947,7 @@ async function personalizeFromSite({
     stringifier.end();
     await new Promise((resolve) => writeStream.on('finish', resolve));
     await flush();
+    if (outOfCredits) throw createOpenAiCreditsError('first lines');
 
     const personalized = tiers.about + tiers.homepage + tiers.products;
     const estimatedCost = personalizationCostUsd(model, usage.input, usage.output);
@@ -1103,6 +1121,7 @@ Description: ${description}
 
             return firstLine;
         } catch (err) {
+            if (isOpenAiCreditsError(err)) throw err;
             if (err.status === 429 && retryCount < 3) {
                 backoffMs = Math.min(5000, (backoffMs || 500) * 2);
                 log?.(`Rate limited, backing off for ${backoffMs}ms`);
@@ -1120,6 +1139,9 @@ Description: ${description}
         columns: ['domain', 'url', 'title', 'description', 'date', 'first_line']
     });
     stringifier.pipe(writeStream);
+
+    // Once OpenAI has no credits, stop starting rows: they stay queued for Resume.
+    let outOfCredits = false;
 
     // Process in batches
     const processBatch = async (batch) => {
@@ -1144,6 +1166,10 @@ Description: ${description}
                         first_line: firstLine
                     };
                 } catch (err) {
+                    if (isOpenAiCreditsError(err)) {
+                        outOfCredits = true;
+                        return null;
+                    }
                     log?.(`Failed to personalize "${title}": ${err.message}`);
                     return {
                         domain,
@@ -1174,7 +1200,7 @@ Description: ${description}
     };
 
     // Process all rows in batches
-    for (let i = 0; i < rows.length; i += concurrency) {
+    for (let i = 0; i < rows.length && !outOfCredits; i += concurrency) {
         const batch = rows.slice(i, i + concurrency);
         await processBatch(batch);
         const runningCost =
@@ -1192,6 +1218,7 @@ Description: ${description}
     if (onBatch) {
         await flushBatch(true);
     }
+    if (outOfCredits) throw createOpenAiCreditsError('first lines');
 
     const estimatedCost = (totalInputTokens * 0.00015) / 1000 + (totalOutputTokens * 0.0006) / 1000;
     reportPersonalizationProgress(log, processed, rows.length, {
