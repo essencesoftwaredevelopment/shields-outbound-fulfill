@@ -26,6 +26,7 @@ import {
 } from '../services/leadActivityFilter.js';
 import { annotateLeadFilterField } from '../services/leadFilterFieldGroups.js';
 import { isLeadListTableView, mapLeadListRow, leadListNeedsWarmFollowUpConfig } from '../services/leadListView.js';
+import { buildLeadExportProjection, mapLeadExportRow } from '../services/leadExportFields.js';
 import {
     NARROW_COMPANY_COLUMNS,
     WIDE_COMPANY_COLUMNS,
@@ -2835,6 +2836,7 @@ function buildDynamicLeadFilterClauses(rawFilters, paramsState, { warmFollowUpIn
  *   - createdBefore: Filter leads created before date (ISO 8601 format)
  *   - limit: Max results (default 200, max 5000)
  *   - offset: Pagination offset (default 0)
+ *   - fields: Comma-separated CSV export field keys; only their columns are loaded and returned
  *
  * Authorization: Bearer <idToken> (required)
  */
@@ -2870,7 +2872,10 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
         const parsedLimit = Math.min(parseInt(limit, 10) || 200, 5000);
         const parsedOffset = parseInt(offset, 10) || 0;
         const isTableView = isLeadListTableView(view);
-        const shouldIncludeLatestEvent = !isTableView && (includeLatestEvent === 'true' || includeLatestEvent === '1');
+        const exportProjection = isTableView ? null : buildLeadExportProjection(req.query.fields);
+        const shouldIncludeLatestEvent = exportProjection
+            ? exportProjection.needsLatestEvent
+            : !isTableView && (includeLatestEvent === 'true' || includeLatestEvent === '1');
         const shouldIncludeTotal = includeTotal === 'true' || includeTotal === '1';
         const isCountOnly = countOnly === 'true' || countOnly === '1';
 
@@ -2951,7 +2956,12 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
             });
         }
 
-        const pagedContactColumns = isTableView
+        const pagedContactColumns = exportProjection
+            ? `
+                    ${exportProjection.pagedColumns.join(`,
+                    `)}
+                    ${requiresFilterCampaignStats ? ', cs.last_campaign_added_at' : ''}`
+            : isTableView
             ? `
                     c.id,
                     c.full_name,
@@ -3039,7 +3049,7 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
                     ${pagedContactColumns}
                 FROM paged_ids ids
                 JOIN contacts c ON c.id = ids.id
-                JOIN companies co ON co.id = c.company_id
+                ${exportProjection && !exportProjection.needsCompany ? '' : 'JOIN companies co ON co.id = c.company_id'}
                 ${requiresFilterCampaignStats ? 'LEFT JOIN filter_campaign_stats cs ON cs.contact_id = c.id' : ''}
             )
         `;
@@ -3142,8 +3152,30 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
             ) le ON TRUE`
             : '';
 
-        // Fetch contacts with pagination and campaign data
-        const contactsQuery = `
+        const metaAdsJoin = `
+            LEFT JOIN domain_meta_ads dma
+                ON dma.agency_id = $1 AND dma.domain_normalized = pc.domain_normalized`;
+        const storeCheckJoin = `
+            LEFT JOIN domain_qualification dq
+                ON dq.agency_id = $1 AND dq.domain_normalized = pc.domain_normalized`;
+        const insightsJoin = 'LEFT JOIN contact_insights ci ON ci.contact_id = pc.id';
+        const pageOrderBy = `${requiresFilterCampaignStats ? 'pc.last_campaign_added_at DESC NULLS LAST, ' : ''}pc.created_at DESC, pc.id DESC`;
+
+        // Fetch contacts with pagination and campaign data. A CSV export names its
+        // fields, and only the tables those fields read are joined.
+        const contactsQuery = exportProjection ? `
+            ${pagedWithClause}
+            SELECT
+                ${exportProjection.selectColumns.join(`,
+                `)}
+            FROM paged_contacts pc
+            ${exportProjection.needsMetaAds ? metaAdsJoin : ''}
+            ${exportProjection.needsStoreCheck ? storeCheckJoin : ''}
+            ${exportProjection.needsCampaigns ? pagedCampaignStatsLateralJoin : ''}
+            ${exportProjection.needsInsights ? insightsJoin : ''}
+            ${latestEventJoin}
+            ORDER BY ${pageOrderBy}
+        ` : `
             ${pagedWithClause}
             SELECT
                 pc.id,
@@ -3198,15 +3230,13 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
                 pcs.campaigns_data,
                 pll.lists
             FROM paged_contacts pc
-            LEFT JOIN domain_meta_ads dma
-                ON dma.agency_id = $1 AND dma.domain_normalized = pc.domain_normalized
-            LEFT JOIN domain_qualification dq
-                ON dq.agency_id = $1 AND dq.domain_normalized = pc.domain_normalized
+            ${metaAdsJoin}
+            ${storeCheckJoin}
             ${pagedCampaignStatsLateralJoin}
             ${pagedListsLateralJoin}
-            ${isTableView ? '' : 'LEFT JOIN contact_insights ci ON ci.contact_id = pc.id'}
+            ${isTableView ? '' : insightsJoin}
             ${latestEventJoin}
-            ORDER BY ${requiresFilterCampaignStats ? 'pc.last_campaign_added_at DESC NULLS LAST, ' : ''}pc.created_at DESC, pc.id DESC
+            ORDER BY ${pageOrderBy}
         `;
         params.push(parsedLimit + 1, parsedOffset);
 
@@ -3228,7 +3258,9 @@ router.get('/leads', verifyFirebaseToken, async (req, res) => {
             total = parseInt(countResult.rows[0]?.count || 0, 10);
         }
 
-        const leads = pagedRows.map((row) => mapLeadListRow(row, { tableView: isTableView }));
+        const leads = pagedRows.map((row) => (exportProjection
+            ? mapLeadExportRow(row, exportProjection)
+            : mapLeadListRow(row, { tableView: isTableView })));
 
         res.json({
             leads,

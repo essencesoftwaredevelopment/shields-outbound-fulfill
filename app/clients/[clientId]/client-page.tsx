@@ -724,6 +724,17 @@ const LEAD_EXPORT_ROW_LIMIT_PRESETS = [100, 500, 1000, 5000] as const;
 const DEFAULT_LEAD_EXPORT_MAX_ROWS = 1000;
 const LEAD_EXPORT_MAX_ROWS_CAP = 1_000_000;
 
+type LeadExportProgress = { fetched: number; total: number | null };
+
+function leadExportProgressLabel(progress: LeadExportProgress | null) {
+    if (!progress) return 'Exporting...';
+    const fetched = progress.fetched.toLocaleString();
+    // The total is counted before the export starts, so new leads can push past it.
+    return progress.total !== null && progress.fetched <= progress.total
+        ? `Exporting ${fetched} of ${progress.total.toLocaleString()}`
+        : `Exporting ${fetched}...`;
+}
+
 function createLeadFilterId() {
     return `lead-filter-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -2865,6 +2876,7 @@ export default function ClientPage() {
     // Bumped on each "Run Query" press so the query re-runs even when filters are unchanged (underlying data is dynamic)
     const [leadQueryNonce, setLeadQueryNonce] = useState(0);
     const [exportingCsv, setExportingCsv] = useState(false);
+    const [leadExportProgress, setLeadExportProgress] = useState<LeadExportProgress | null>(null);
     const [leadExportModalOpen, setLeadExportModalOpen] = useState(false);
     const [selectedLeadExportFields, setSelectedLeadExportFields] = useState<string[]>(DEFAULT_LEAD_EXPORT_FIELD_KEYS);
     const [leadExportLimitEnabled, setLeadExportLimitEnabled] = useState(false);
@@ -9065,6 +9077,12 @@ export default function ClientPage() {
                 ? Math.max(1, Math.min(LEAD_EXPORT_MAX_ROWS_CAP, Math.floor(leadExportMaxRows) || 1))
                 : null;
             const params = buildLeadQueryParams({ limit: 5000, includeLatestEvent });
+            // The server loads only these columns.
+            params.set('fields', selectedLeadExportFields.join(','));
+            const total = displayedLeadTotal !== null && maxRows !== null
+                ? Math.min(displayedLeadTotal, maxRows)
+                : displayedLeadTotal;
+            setLeadExportProgress({ fetched: 0, total });
 
             const collected: Lead[] = [];
             const seenLeadIds = new Set<string>();
@@ -9100,6 +9118,10 @@ export default function ClientPage() {
                 });
                 offset += mapped.length;
                 hasMore = more && mapped.length > 0;
+                setLeadExportProgress({
+                    fetched: maxRows !== null ? Math.min(collected.length, maxRows) : collected.length,
+                    total
+                });
 
                 if (maxRows !== null && collected.length >= maxRows) {
                     break;
@@ -9146,8 +9168,9 @@ export default function ClientPage() {
             setToastVisible(true);
         } finally {
             setExportingCsv(false);
+            setLeadExportProgress(null);
         }
-    }, [buildLeadQueryParams, clientName, leadExportLimitEnabled, leadExportMaxRows, mapApiLeadRow, selectedLeadExportFields, user]);
+    }, [buildLeadQueryParams, clientName, displayedLeadTotal, leadExportLimitEnabled, leadExportMaxRows, mapApiLeadRow, selectedLeadExportFields, user]);
 
     const visibleLeadIds = useMemo(
         () => filteredLeads.map((lead) => String(lead.id)),
@@ -9727,7 +9750,7 @@ export default function ClientPage() {
                         disabled={leadsLoading || exportingCsv || deletingLeads}
                     >
                         {exportingCsv
-                            ? 'Exporting...'
+                            ? leadExportProgressLabel(leadExportProgress)
                             : `Export CSV (${allLeadsCached ? filteredLeads.length.toLocaleString() : (displayedLeadTotal === null ? '...' : displayedLeadTotal.toLocaleString())})`}
                     </button>
                 </div>
