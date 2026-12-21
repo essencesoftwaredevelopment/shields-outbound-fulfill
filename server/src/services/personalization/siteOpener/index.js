@@ -6,6 +6,7 @@
  *   3. /products.json
  * No line from any tier → 'invalid', which leaves the lead without a first line, as before.
  *
+ * A bare domain that does not connect is tried again on www.
  * Pages are plain GETs (no JavaScript run). The Dec 2026 fetch spike measured ~93% usable
  * homepages and ~53% about pages at 50–100 in flight per instance; keep concurrency modest.
  */
@@ -100,14 +101,25 @@ export function createSiteOpener({ apiKey, model, log, usage }) {
     return async function siteOpener(domain) {
         const tried = [];
         const statuses = {};
-        const home = await get(`https://${domain}/`, 'text/html');
+        let host = domain;
+        let home = await get(`https://${host}/`, 'text/html');
         statuses.home = home.status;
+        // Some live stores only work on www: the bare domain has no DNS record or no
+        // certificate, so it fails before it could redirect there.
+        if (home.status === 'error' && !domain.startsWith('www.')) {
+            const www = await get(`https://www.${domain}/`, 'text/html');
+            statuses.wwwHome = www.status;
+            if (www.status !== 'error') {
+                host = `www.${domain}`;
+                home = www;
+            }
+        }
         const parsedHome = home.body ? parseHomepage(home.body) : null;
         const facts = factsText(parsedHome?.facts);
         const withFacts = (section) => [facts, section].filter(Boolean).join('\n\n');
 
         // 1. About page
-        const aboutUrl = home.body ? findAboutUrl(home.body, home.url || `https://${domain}/`) : null;
+        const aboutUrl = home.body ? findAboutUrl(home.body, home.url || `https://${host}/`) : null;
         if (aboutUrl) {
             const about = await get(aboutUrl, 'text/html');
             statuses.about = about.status;
@@ -126,7 +138,7 @@ export function createSiteOpener({ apiKey, model, log, usage }) {
         }
 
         // 3. Shopify products
-        const products = await get(`https://${domain}/products.json?limit=12`, 'application/json');
+        const products = await get(`https://${host}/products.json?limit=12`, 'application/json');
         statuses.products = products.status;
         const prodText = products.body ? productsText(products.body).text : '';
         if (prodText) {
