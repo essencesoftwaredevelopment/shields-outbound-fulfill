@@ -18,6 +18,7 @@ import { useAgencyId } from "@/lib/hooks/useAgencyId";
 import dynamic from "next/dynamic";
 import { apiFetch, apiJson } from "@/lib/api/http";
 import { createFilteredPipelineJob, createPipelineJob, getJobResultUrl, getPipelineBaseUrl, type AutoInstantlyConfig } from "@/lib/pipeline/client";
+import { SINGLE_STEPS, needsExistingLead, singleStepJobFlags, type SingleStep } from "@/lib/pipeline/onlyStage";
 import AppShell from "@/components/app-shell";
 import { AnimatedNumber } from "@/components/animated-number";
 import { InterestedResearchProgress } from "@/components/interested-research-progress";
@@ -2031,6 +2032,10 @@ export default function ClientPage() {
     // Judge each store before founder lookup; non-consumer stores are skipped.
     const [storeQualifyEnabled, setStoreQualifyEnabled] = useState(false);
     const [metaAdsOnly, setMetaAdsOnly] = useState(false);
+    /** '' = the stages chosen in the wizard; otherwise only this step runs. */
+    const [singleStep, setSingleStep] = useState<SingleStep | ''>('');
+    // A one-step run has nothing to choose on step 4.
+    const lastWizardStep = singleStep ? 3 : 4;
     const [metaAdsGate, setMetaAdsGate] = useState(false);
     const [metaAdsMin, setMetaAdsMin] = useState("1");
     const [uploading, setUploading] = useState(false);
@@ -6337,13 +6342,14 @@ export default function ClientPage() {
                 reportUploadError("Session expired. Sign in again and retry.");
                 return;
             }
+            const writesFirstLines = singleStep ? singleStep === 'personalization' : personalizeFirstLine;
             const activeNiche = niches.find(n => n.id === clientIndustry);
             const selectedProductPromptVersion: 'old' | 'new_gpt5mini' | undefined =
-                clientIndustry === 'ecom' && personalizeFirstLine
+                clientIndustry === 'ecom' && writesFirstLines
                     ? (productPromptUseNew ? 'new_gpt5mini' : 'old')
                     : undefined;
             const selectedProductPromptProducts =
-                clientIndustry === 'ecom' && personalizeFirstLine && productPromptUseNew
+                clientIndustry === 'ecom' && writesFirstLines && productPromptUseNew
                     ? productPromptProducts
                     : undefined;
 
@@ -6374,6 +6380,8 @@ export default function ClientPage() {
                 personalizeFirstLine,
                 productPromptVersion: selectedProductPromptVersion,
                 productPromptProducts: selectedProductPromptProducts,
+                // Last, so it wins over every stage choice above.
+                ...(singleStep ? singleStepJobFlags(singleStep) : {}),
             });
 
             const freshJob = response.job;
@@ -6413,7 +6421,7 @@ export default function ClientPage() {
             reportUploadError("You must be signed in to upload leads.");
             return;
         }
-        if (autoInstantlyEnabled && !autoInstantlyConfig && !(metaAdsEnabled && metaAdsOnly)) {
+        if (!singleStep && autoInstantlyEnabled && !autoInstantlyConfig && !(metaAdsEnabled && metaAdsOnly)) {
             reportUploadError("Set up the Instantly campaign for auto-add, or turn auto-add off.");
             return;
         }
@@ -6434,15 +6442,16 @@ export default function ClientPage() {
                 return;
             }
             const activeNiche = niches.find(n => n.id === clientIndustry);
-            const pipelineMode = useShoppingAuditPipeline && !(metaAdsEnabled && metaAdsOnly) ? 'shopping_audit' as const : 'standard' as const;
+            const writesFirstLines = singleStep ? singleStep === 'personalization' : personalizeFirstLine;
+            const pipelineMode = !singleStep && useShoppingAuditPipeline && !(metaAdsEnabled && metaAdsOnly) ? 'shopping_audit' as const : 'standard' as const;
             // Ads-only runs count every domain in the file, already-enriched ones included.
-            const effectiveDedupeStrategy = metaAdsEnabled && metaAdsOnly ? 'include' as const : dedupeStrategy;
+            const effectiveDedupeStrategy = singleStep || (metaAdsEnabled && metaAdsOnly) ? 'include' as const : dedupeStrategy;
             const selectedProductPromptVersion: 'old' | 'new_gpt5mini' | undefined =
-                clientIndustry === 'ecom' && personalizeFirstLine && pipelineMode !== 'shopping_audit'
+                clientIndustry === 'ecom' && writesFirstLines && pipelineMode !== 'shopping_audit'
                     ? (productPromptUseNew ? 'new_gpt5mini' : 'old')
                     : undefined;
             const selectedProductPromptProducts =
-                clientIndustry === 'ecom' && personalizeFirstLine && productPromptUseNew && pipelineMode !== 'shopping_audit'
+                clientIndustry === 'ecom' && writesFirstLines && productPromptUseNew && pipelineMode !== 'shopping_audit'
                     ? productPromptProducts
                     : undefined;
             const response = await createPipelineJob({
@@ -6471,6 +6480,16 @@ export default function ClientPage() {
                 founderColumn,
                 emailColumn,
                 emailStatusColumn: verifyEmail ? undefined : emailStatusColumn,
+                // Last, so it wins over every stage choice above. Only the domain
+                // column of the file is used.
+                ...(singleStep
+                    ? {
+                        ...singleStepJobFlags(singleStep),
+                        founderColumn: undefined,
+                        emailColumn: undefined,
+                        emailStatusColumn: undefined,
+                    }
+                    : {}),
             });
 
             const freshJob = response.job;
@@ -6500,7 +6519,7 @@ export default function ClientPage() {
                 }
 
                 if (effectiveDedupeStrategy === 'include') {
-                    const msg = `✓ Normalized & validated. Processing ${uniqueCount} unique domain${uniqueCount !== 1 ? 's' : ''} (${newCount} new, ${existingCount} existing). Existing domains will merge non-empty updates.`;
+                    const msg = `✓ Normalized & validated. Processing ${uniqueCount} unique domain${uniqueCount !== 1 ? 's' : ''} (${newCount} new, ${existingCount} existing). ${singleStep ? 'Only the step you chose runs.' : 'Existing domains will merge non-empty updates.'}`;
                     setToastMessage(msg);
                     setToastVisible(true);
                 } else {
@@ -8833,6 +8852,7 @@ export default function ClientPage() {
         setUseShoppingAuditPipeline(false);
         setSelectedCampaignId("");
         setAutoInstantlyEnabled(false);
+        setSingleStep('');
         setWizardStep(3);
         setModalOpen(true);
 
@@ -11196,6 +11216,7 @@ export default function ClientPage() {
                                             setEnrichSource('csv');
                                             setModalOpen(true);
                                             setAutoInstantlyEnabled(false);
+                                            setSingleStep('');
                                             setWizardStep(1);
                                             setSelectedFile(null);
                                             setDedupeStrategy('skip');
@@ -13431,8 +13452,8 @@ export default function ClientPage() {
                             <div>
                                 <p className="eyebrow eyebrow--muted">
                                     {enrichSource === 'filtered'
-                                        ? `Step ${wizardStep - 2} / 2`
-                                        : `Step ${wizardStep} / 4`}
+                                        ? `Step ${wizardStep - 2} / ${lastWizardStep - 2}`
+                                        : `Step ${wizardStep} / ${lastWizardStep}`}
                                 </p>
                                 <h2 className="modal__title">
                                     {wizardStep === 1 && '📤 Upload CSV'}
@@ -13458,7 +13479,7 @@ export default function ClientPage() {
                                 gap: '0.5rem',
                                 marginBottom: '1.5rem'
                             }}>
-                                {(enrichSource === 'filtered' ? [3, 4] : [1, 2, 3, 4]).map((step) => (
+                                {(enrichSource === 'filtered' ? [3, 4] : [1, 2, 3, 4]).filter((step) => step <= lastWizardStep).map((step) => (
                                     <div
                                         key={step}
                                         style={{
@@ -13712,6 +13733,41 @@ export default function ClientPage() {
                             {/* Step 3: Processing Options */}
                             {wizardStep === 3 && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+                                    <label className="settings-field">
+                                        <span className="settings-field__label">What to run</span>
+                                        <AppSelect
+                                            value={singleStep || 'several'}
+                                            options={[
+                                                { value: 'several', label: 'Several steps (choose below)' },
+                                                ...SINGLE_STEPS
+                                                    .filter((step) => step.value !== 'verification' || emailProvider !== 'self_hosted')
+                                                    .map((step) => ({ value: step.value, label: `Only: ${step.label}` }))
+                                            ]}
+                                            onChange={(value) => setSingleStep(value === 'several' ? '' : value as SingleStep)}
+                                        />
+                                        {singleStep && (
+                                            <span className="settings-field__hint">
+                                                {SINGLE_STEPS.find((step) => step.value === singleStep)?.hint}
+                                                {' '}Every other step is off.
+                                                {enrichSource === 'csv' && ` Your file is only used to pick the stores: nothing else in it is saved.${needsExistingLead(singleStep) ? ' Stores that aren’t in your leads yet are ignored.' : ''}`}
+                                            </span>
+                                        )}
+                                    </label>
+                                    {singleStep === 'personalization' && (
+                                        <label className="settings-field">
+                                            <span className="settings-field__label">Industry</span>
+                                            <AppSelect
+                                                value={clientIndustry}
+                                                options={[
+                                                    { value: "ecom", label: "E-commerce" },
+                                                    { value: "saas", label: "SaaS" },
+                                                    { value: "agency", label: "Agency" },
+                                                    { value: "local", label: "Local Business" }
+                                                ]}
+                                                onChange={(value) => setClientIndustry(value as Niche['id'])}
+                                            />
+                                        </label>
+                                    )}
                                     {enrichSource === 'filtered' ? (
                                         <>
                                             <div style={{
@@ -13789,11 +13845,11 @@ export default function ClientPage() {
                                                     )}
                                                 </div>
                                                 <span className="settings-field__hint">
-                                                    Newest leads first — handy for test-driving a stage on a sample before committing to the full set. Enabled stages re-run for every selected lead this run; existing data merges (non-empty results win, blanks never overwrite).
+                                                    Newest leads first — handy for test-driving a stage on a sample before committing to the full set.{!singleStep && ' Enabled stages re-run for every selected lead this run; existing data merges (non-empty results win, blanks never overwrite).'}
                                                 </span>
                                             </label>
                                         </>
-                                    ) : (
+                                    ) : !singleStep && (
                                     <label className="settings-field">
                                         <span className="settings-field__label">Duplicates</span>
                                         <AppSelect
@@ -13812,6 +13868,7 @@ export default function ClientPage() {
                                     </label>
                                     )}
 
+                                    {!singleStep && (<>
                                     {!(metaAdsEnabled && metaAdsOnly) && (
                                     <div style={{
                                         display: 'flex',
@@ -14232,6 +14289,7 @@ export default function ClientPage() {
                                         </label>
                                         </>)}
                                     </div>
+                                    </>)}
                                 </div>
                             )}
 
@@ -14538,7 +14596,7 @@ export default function ClientPage() {
                                         Back
                                     </button>
                                 )}
-                                {wizardStep < 4 ? (
+                                {wizardStep < lastWizardStep ? (
                                     <button
                                         type="button"
                                         className="primary-button"

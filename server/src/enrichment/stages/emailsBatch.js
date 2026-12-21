@@ -13,6 +13,7 @@ import {
 } from '../stageProgress.js';
 import { shouldScheduleChildReconcile } from '../reconcilePolicy.js';
 import { refreshProviderCreditsAfterBatch } from '../../services/providerCredits.js';
+import { shouldImportJobEmails } from '../onlyStage.js';
 
 function enrichmentMergeMode(ctx) {
     return String(ctx.options.dedupeStrategy || 'skip').toLowerCase() === 'include'
@@ -138,6 +139,11 @@ export async function runEmailsBatch(ctx, batchDomains, batchOpts = {}) {
     });
 
     if (ctx.options.skipEmailFinder) {
+        if (!shouldImportJobEmails(ctx.options)) {
+            const summary = { skipped: true, processed: 0, imported: 0, cost: 0 };
+            await finishJobStage(ctx, 'emailDiscovery', summary);
+            return summary;
+        }
         return importCsvEmailsBatch(ctx, batchDomains, { batchIndex, stageLog });
     }
 

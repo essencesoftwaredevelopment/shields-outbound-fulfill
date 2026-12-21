@@ -20,7 +20,8 @@ async function queueLimits(ctx) {
     return {
         reprocessInclude: isReprocessInclude(ctx),
         limit: 1,
-        jobStartedAt: row?.created_at || null
+        jobStartedAt: row?.created_at || null,
+        onlyStage: ctx.options?.onlyStage || null
     };
 }
 
@@ -71,10 +72,11 @@ export async function stageHasRemainingWork(ctx, stageKey) {
 export async function listResumeStageDomainNames(ctx) {
     // Ads-only runs never touch lead stages, not even leftover queue work.
     if (ctx.options?.metaAds?.only) return [];
-    const { reprocessInclude, jobStartedAt } = await queueLimits(ctx);
+    const { reprocessInclude, jobStartedAt, onlyStage } = await queueLimits(ctx);
     const opts = {
         reprocessInclude,
         jobStartedAt,
+        onlyStage,
         limit: RESUME_PLAN_DOMAIN_LIMIT,
         distinctDomains: true
     };

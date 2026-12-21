@@ -112,6 +112,7 @@ export async function runVerificationBatch(ctx, batchDomains, batchOpts = {}) {
         reprocessInclude,
         limit: batchDomains.length + 500,
         jobStartedAt: jobRow?.created_at || null,
+        onlyStage: ctx.options.onlyStage,
         domains: batchDomains
     });
 
@@ -175,6 +176,7 @@ export async function runVerificationBatch(ctx, batchDomains, batchOpts = {}) {
                 reprocessInclude,
                 limit: batchDomains.length + 500,
                 jobStartedAt: jobRow?.created_at || null,
+                onlyStage: ctx.options.onlyStage,
                 domains: batchDomains
             },
             stageLog

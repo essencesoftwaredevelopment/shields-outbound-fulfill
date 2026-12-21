@@ -56,6 +56,7 @@ import { clearWorkflowRunId, forceCompleteJob } from '../enrichment/persist.js';
 import { resolveExecutionRunner } from '../enrichment/executionRunner.js';
 import { sanitizeMetaAdsInput } from '../enrichment/metaAdsOptions.js';
 import { sanitizeStoreQualifyInput } from '../enrichment/storeQualifyOptions.js';
+import { sanitizeOnlyStage, onlyStageJobOptions } from '../enrichment/onlyStage.js';
 import { queryFilteredLeadSeedRows } from './leads.js';
 
 async function enrichJobWithQueueRuntime(jobState, jobId) {
@@ -585,9 +586,22 @@ router.post('/jobs', uploadFields, async (req, res) => {
         apiKeys.kitt = settings?.trykitt_key || '';
         const emailVerificationProvider = settings?.email_verification_provider || 'trykitt';
 
+        // One-step run (enrichment/onlyStage.js). An unknown step is refused:
+        // falling back to a full run is exactly what the user asked not to get.
+        const onlyStage = sanitizeOnlyStage(req.body?.onlyStage);
+        if (req.body?.onlyStage && !onlyStage) {
+            return res.status(400).json({ error: 'Unknown step for a one-step run.' });
+        }
+        if (onlyStage && resolveExecutionRunner({ settings }) !== 'vercel') {
+            return res.status(400).json({ error: 'One-step runs use the Vercel workflow runner, which is off for this agency.' });
+        }
+        if (onlyStage === 'verification' && emailVerificationProvider === 'self_hosted') {
+            return res.status(400).json({ error: 'The self-hosted provider verifies while finding emails, so verification cannot run on its own.' });
+        }
+
         // Meta ad count (stages/metaAdsBatch.js). Ads-only runs skip every lead
         // stage, so they need neither OpenAI/Serper nor TryKitt.
-        const metaAds = sanitizeMetaAdsInput(req.body?.metaAds);
+        const metaAds = onlyStage ? null : sanitizeMetaAdsInput(req.body?.metaAds);
         const adsOnly = metaAds?.only === true;
         if (metaAds) {
             if (!apiKeys.contextDev) {
@@ -620,7 +634,7 @@ router.post('/jobs', uploadFields, async (req, res) => {
         // 'skip' would silently no-op the entire job.
         // Ads-only runs count every domain in the file, including ones already
         // enriched, so nothing may be deduped away.
-        const dedupeStrategy = leadFilter || adsOnly ? 'include' : (req.body.dedupeStrategy || 'skip').toString();
+        const dedupeStrategy = leadFilter || adsOnly || onlyStage ? 'include' : (req.body.dedupeStrategy || 'skip').toString();
         const rawSkipFounder = String(req.body.skipFounderFinder || '').toLowerCase() === 'true';
         const rawFindFounder = String(req.body.findFounder ?? 'true').toLowerCase() !== 'false';
         const skipFounderFinder = adsOnly || rawSkipFounder || !rawFindFounder;
@@ -643,7 +657,7 @@ router.post('/jobs', uploadFields, async (req, res) => {
         const skipEmailFinder = adsOnly || findEmailOff || String(req.body.skipEmailFinder || '').toLowerCase() === 'true';
         const skipDomainCheck = String(req.body.skipDomainCheck || '').toLowerCase() === 'true';
         const pipelineModeRaw = String(req.body.pipelineMode || 'standard').trim().toLowerCase();
-        const pipelineMode = pipelineModeRaw === 'shopping_audit' && !adsOnly ? 'shopping_audit' : 'standard';
+        const pipelineMode = pipelineModeRaw === 'shopping_audit' && !adsOnly && !onlyStage ? 'shopping_audit' : 'standard';
         if (pipelineMode === 'shopping_audit' && !hasShoppingAuditFeature(settings)) {
             return res.status(403).json({ error: 'Shopping audit pipeline is not enabled for this agency.' });
         }
@@ -680,8 +694,8 @@ router.post('/jobs', uploadFields, async (req, res) => {
             jobFileName = `Filtered leads (${seedEntries.length.toLocaleString('en-US')} domains)`;
         }
 
-        const autoInstantly = adsOnly ? null : sanitizeAutoInstantlyInput(req.body?.autoInstantly);
-        if (!adsOnly && req.body?.autoInstantly && !autoInstantly) {
+        const autoInstantly = adsOnly || onlyStage ? null : sanitizeAutoInstantlyInput(req.body?.autoInstantly);
+        if (!adsOnly && !onlyStage && req.body?.autoInstantly && !autoInstantly) {
             return res.status(400).json({ error: 'Instantly auto-add needs a campaign, an Email mapping and at least one email status.' });
         }
 
@@ -718,7 +732,13 @@ router.post('/jobs', uploadFields, async (req, res) => {
                         // Uploaded verification status; only imported when verification is skipped.
                         emailStatus: (req.body.emailStatusColumn || '').toString().trim()
                     }
+                }),
+            // Last, so it wins over every stage choice above.
+            ...(onlyStage
+                ? onlyStageJobOptions(onlyStage, {
+                    domainColumn: leadFilter ? 'domain' : (req.body.domainColumn || 'domain').toString().trim()
                 })
+                : {})
         });
 
         await setActiveJob(job.id, uid, sqlClientId);
@@ -1014,6 +1034,7 @@ router.post('/jobs/:id/resume', async (req, res) => {
             skipEmailFinder: !!options.skipEmailFinder,
             skipVerification: !!options.skipVerification,
             personalizeFirstLine: !!options.personalizeFirstLine,
+            onlyStage: options.onlyStage || null,
             dedupeStrategy: options.dedupeStrategy || 'skip',
             jobStartedAt: row.created_at ? new Date(row.created_at).toISOString() : null
         });

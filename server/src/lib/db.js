@@ -205,6 +205,17 @@ function buildContactUpsertUpdateClause(mergeMode, upsertType = 'default') {
                 WHEN EXCLUDED.email IS NOT NULL AND BTRIM(EXCLUDED.email) <> '' THEN EXCLUDED.email
                 ELSE contacts.email
             END,
+            -- A different address has not been verified: drop the old one's verdict.
+            email_status = CASE
+                WHEN BTRIM(EXCLUDED.email) <> '' AND LOWER(BTRIM(EXCLUDED.email)) <> LOWER(BTRIM(contacts.email))
+                THEN NULL
+                ELSE contacts.email_status
+            END,
+            email_verify_completed_at = CASE
+                WHEN BTRIM(EXCLUDED.email) <> '' AND LOWER(BTRIM(EXCLUDED.email)) <> LOWER(BTRIM(contacts.email))
+                THEN NULL
+                ELSE contacts.email_verify_completed_at
+            END,
             email_find_completed_at = COALESCE(EXCLUDED.email_find_completed_at, contacts.email_find_completed_at),
             confidence = COALESCE(EXCLUDED.confidence, contacts.confidence),
             personalization_first_line = COALESCE(EXCLUDED.personalization_first_line, contacts.personalization_first_line),

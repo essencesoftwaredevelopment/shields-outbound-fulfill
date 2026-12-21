@@ -1,4 +1,5 @@
 import { CreateJobResponse, MetaAdsConfig, PipelineMode } from "./types";
+import type { OnlyStage } from "./onlyStage";
 
 const DEFAULT_PIPELINE_URL = "http://localhost:4000";
 const pipelineBaseUrl = (process.env.NEXT_PUBLIC_PIPELINE_URL || DEFAULT_PIPELINE_URL).replace(/\/$/, "");
@@ -83,6 +84,8 @@ export interface CreatePipelineJobOptions {
     metaAds?: MetaAdsConfig;
     /** Judge each store before founder lookup and skip non-consumer stores. */
     storeQualify?: boolean;
+    /** Run this step and nothing else (lib/pipeline/onlyStage.ts). */
+    onlyStage?: OnlyStage;
     findFounder?: boolean;
     skipFounderFinder?: boolean;
     findEmail?: boolean;
@@ -121,6 +124,8 @@ export interface CreateFilteredPipelineJobOptions {
     metaAds?: MetaAdsConfig;
     /** Judge each store before founder lookup and skip non-consumer stores. */
     storeQualify?: boolean;
+    /** Run this step and nothing else (lib/pipeline/onlyStage.ts). */
+    onlyStage?: OnlyStage;
     findFounder?: boolean;
     skipFounderFinder?: boolean;
     findEmail?: boolean;
@@ -150,6 +155,7 @@ export async function createFilteredPipelineJob({
     autoInstantly,
     metaAds,
     storeQualify,
+    onlyStage,
     findFounder,
     skipFounderFinder,
     findEmail,
@@ -173,6 +179,7 @@ export async function createFilteredPipelineJob({
     if (autoInstantly) payload.autoInstantly = autoInstantly;
     if (metaAds) payload.metaAds = metaAds;
     if (storeQualify) payload.storeQualify = { enabled: true };
+    if (onlyStage) payload.onlyStage = onlyStage;
     if (typeof findFounder === 'boolean') payload.findFounder = String(findFounder);
     if (typeof skipFounderFinder === 'boolean') payload.skipFounderFinder = String(skipFounderFinder);
     if (typeof findEmail === 'boolean') payload.findEmail = String(findEmail);
@@ -224,6 +231,7 @@ export async function createPipelineJob({
     autoInstantly,
     metaAds,
     storeQualify,
+    onlyStage,
     findFounder,
     skipFounderFinder,
     findEmail,
@@ -265,6 +273,9 @@ export async function createPipelineJob({
     }
     if (storeQualify) {
         formData.append("storeQualify", JSON.stringify({ enabled: true }));
+    }
+    if (onlyStage) {
+        formData.append("onlyStage", onlyStage);
     }
     // Processing options
     if (typeof findFounder === 'boolean') {

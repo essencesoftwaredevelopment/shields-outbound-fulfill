@@ -11,6 +11,7 @@ import { DEFAULT_PRICING } from '../utils/pricing.js';
 import { getPricingDefaults } from '../services/db/agencySettings.js';
 import { metaAdsOptionsFrom } from './metaAdsOptions.js';
 import { sanitizeStoreQualifyInput } from './storeQualifyOptions.js';
+import { sanitizeOnlyStage } from './onlyStage.js';
 
 async function loadPricing(agencyId) {
     const settings = await getAgencySettings(agencyId);
@@ -76,6 +77,9 @@ export async function hydrateJobContext(jobId, agencyId) {
             metaAds: metaAdsOptionsFrom(options),
             // Store qualification before founder lookup (stages/qualifyBatch.js); null when off.
             storeQualify: sanitizeStoreQualifyInput(options.storeQualify),
+            // One-step run (onlyStage.js); null = the stages chosen above.
+            onlyStage: sanitizeOnlyStage(options.onlyStage),
+            jobSource: options.jobSource || null,
             executionRunner: options.executionRunner || 'pm2',
             workflowRunId: options.workflowRunId || null,
             // Agency plan limits first, explicit per-job overrides win.

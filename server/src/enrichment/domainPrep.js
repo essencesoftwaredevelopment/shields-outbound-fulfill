@@ -302,12 +302,13 @@ export async function runDomainPrep(ctx) {
         domainCheckSkipped
     };
 
-    // Ads-only runs must not create or re-stamp leads (contacts.job_id): the
-    // Meta ad count lives in domain_meta_ads, keyed by domain.
-    if (!ctx.options.metaAds?.only && shouldUpsertInitialDomains(dedupeResult.stats, PLACEHOLDER_CONTACT_MAX_DOMAINS)) {
+    // Ads-only and one-step runs must not create or re-stamp leads
+    // (contacts.job_id) here: only the chosen step may write.
+    const leadsUntouchedBySetup = !!ctx.options.metaAds?.only || !!ctx.options.onlyStage;
+    if (!leadsUntouchedBySetup && shouldUpsertInitialDomains(dedupeResult.stats, PLACEHOLDER_CONTACT_MAX_DOMAINS)) {
         await upsertInitialDomains(ctx);
     } else if (
-        !ctx.options.metaAds?.only
+        !leadsUntouchedBySetup
         && Number(dedupeResult.stats?.new) === 0
         && (Number(dedupeResult.stats?.total) || 0) > PLACEHOLDER_CONTACT_MAX_DOMAINS
     ) {

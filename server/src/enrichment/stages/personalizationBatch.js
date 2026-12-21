@@ -60,6 +60,7 @@ export async function runPersonalizationBatch(ctx, batchDomains, batchOpts = {})
         requireValidEmail: reprocessInclude,
         limit: batchDomains.length + 500,
         jobStartedAt: jobRow?.created_at || null,
+        onlyStage: ctx.options.onlyStage,
         domains: batchDomains
     });
 
@@ -135,6 +136,8 @@ export async function runPersonalizationBatch(ctx, batchDomains, batchOpts = {})
         productPromptProducts: ctx.options.productPromptProducts,
         model: personalizationModelFromFeatures(ctx.auditFeatures),
         siteOpeners: ctx.auditFeatures?.siteOpeners === true,
+        // One-step run: no email needed, and no Shopify check first.
+        allLeads: !!ctx.options.onlyStage,
         checkpoint: () => assertJobActive(ctx.jobId, ctx.agencyId),
         onBatch: async (batchRows) => {
             if (!batchRows?.length) return;

@@ -36,6 +36,7 @@ export async function runFinalize(ctx) {
         skipEmailFinder: !!options.skipEmailFinder,
         skipVerification: !!options.skipVerification,
         personalizeFirstLine: !!options.personalizeFirstLine,
+        onlyStage: options.onlyStage || null,
         dedupeStrategy: options.dedupeStrategy || 'skip',
         jobStartedAt: row?.created_at ? new Date(row.created_at).toISOString() : null
     });

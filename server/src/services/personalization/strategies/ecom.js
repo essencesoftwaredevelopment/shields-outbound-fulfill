@@ -186,7 +186,7 @@ async function runShopifyDetection({ inputCsv, outputCsv, log, concurrency = 200
     return { total: rows.length, shopifyStores: shopifyCount };
 }
 
-async function writeAllDomainsAsShopify({ inputCsv, outputCsv, log }) {
+async function writeAllDomainsAsShopify({ inputCsv, outputCsv, log, requireEmail = true }) {
     log?.('Skipping Shopify DNS detection; treating all domains as Shopify stores');
 
     const rows = [];
@@ -195,7 +195,7 @@ async function writeAllDomainsAsShopify({ inputCsv, outputCsv, log }) {
             .pipe(csvParse({ columns: true, trim: true }))
             .on('data', (row) => {
                 const email = (row.email || '').trim();
-                if (email) {
+                if (email || !requireEmail) {
                     rows.push(row);
                 }
             })
@@ -1222,6 +1222,8 @@ export async function runPersonalization({
     // features.siteOpeners: write lines from the about page / homepage / products instead.
     siteOpeners = false,
     skipShopifyDetection = false,
+    // One-step run: write a line for every row, with or without an email.
+    allLeads = false,
     onBatch = null,
     checkpoint = null
 }) {
@@ -1232,8 +1234,8 @@ export async function runPersonalization({
     const cleanedProductsCsv = path.join(jobDir, 'products-cleaned.csv');
 
     // Step 1: Shopify Detection (optional DNS bypass for local runs)
-    const shopifyStats = skipShopifyDetection
-        ? await writeAllDomainsAsShopify({ inputCsv, outputCsv: shopifyDetectionCsv, log })
+    const shopifyStats = skipShopifyDetection || allLeads
+        ? await writeAllDomainsAsShopify({ inputCsv, outputCsv: shopifyDetectionCsv, log, requireEmail: !allLeads })
         : await runShopifyDetection({
             inputCsv,
             outputCsv: shopifyDetectionCsv,

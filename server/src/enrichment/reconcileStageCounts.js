@@ -154,7 +154,9 @@ export function resolveStageDenominators(stats, options = {}) {
         ? Math.max(verified, emailsFound)
         : emailsFound;
 
-    const personalizationTotal = options.skipVerification
+    const personalizationTotal = options.onlyStage
+        ? processable
+        : options.skipVerification
         ? Math.max(personalizeEligible, verifyTotal)
         : Math.max(personalizeEligible, 0);
 
@@ -321,6 +323,7 @@ async function countStatsForJob(ctx, runStartedAt = null, { domainPrepOnly = fal
             && String(options.columnMapping?.emailStatus || '').trim()
         ),
         personalizeFirstLine: options.personalizeFirstLine,
+        onlyStage: options.onlyStage || null,
         domainCheckSkipped: options.skipDomainCheck === true,
         // Scope email/verify/personalization counts to this run (jobs.created_at),
         // matching the queue eligibility boundary, so reprocess runs don't show

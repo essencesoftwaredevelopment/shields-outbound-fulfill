@@ -5,14 +5,14 @@ import OpenAI from 'openai';
 import http from 'http';
 import https from 'https';
 
-async function readRowsWithEmail(inputCsv) {
+async function readRows(inputCsv, { requireEmail }) {
     const rows = [];
     await new Promise((resolve, reject) => {
         fs.createReadStream(inputCsv)
             .pipe(csvParse({ columns: true, trim: true }))
             .on('data', (row) => {
                 const email = (row.email || '').trim();
-                if (email) {
+                if (email || !requireEmail) {
                     rows.push(row);
                 }
             })
@@ -169,17 +169,17 @@ One sentence under 220 characters starting with “I was looking around the site
     return { rows: results, totalInputTokens, totalOutputTokens };
 }
 
-export async function runPersonalization({ inputCsv, outputCsv, apiKeys, log }) {
-    const rowsWithEmail = await readRowsWithEmail(inputCsv);
+export async function runPersonalization({ inputCsv, outputCsv, apiKeys, log, allLeads = false }) {
+    const rowsToWrite = await readRows(inputCsv, { requireEmail: !allLeads });
 
-    if (!rowsWithEmail.length) {
+    if (!rowsToWrite.length) {
         log?.('No emails to personalize for agency.');
         fs.writeFileSync(outputCsv, 'domain,url,title,description,date,first_line\n');
         return { personalized: 0, skipped: true };
     }
 
     const { rows: personalizedRows, totalInputTokens, totalOutputTokens } = await personalizeRows({
-        rows: rowsWithEmail,
+        rows: rowsToWrite,
         apiKeys,
         log
     });

@@ -414,6 +414,8 @@ async function createJobRecord(fileBuffer, originalName, apiKeys, uid, clientId,
         ...(options.metaAds ? { metaAds: options.metaAds } : {}),
         // Store qualification before founder lookup (enrichment/stages/qualifyBatch.js).
         ...(options.storeQualify ? { storeQualify: options.storeQualify } : {}),
+        // One-step run (enrichment/onlyStage.js).
+        ...(options.onlyStage ? { onlyStage: options.onlyStage } : {}),
         initialStages: stages
     };
 

@@ -270,7 +270,11 @@ export async function forceCompleteJob(jobId, agencyId) {
         agencyId,
         clientId: row.client_id,
         jobId,
-        leadsUntouched: row.options?.metaAds?.only === true
+        leadsUntouched: row.options?.metaAds?.only === true,
+        skipEmailFinder: !!row.options?.skipEmailFinder,
+        skipVerification: !!row.options?.skipVerification,
+        personalizeFirstLine: !!row.options?.personalizeFirstLine,
+        onlyStage: row.options?.onlyStage || null
     });
 
     const stages = markStagesCompletedForForceComplete(row.stages);
@@ -351,6 +355,7 @@ export async function guardWorkflowStart(jobId, agencyId) {
             skipEmailFinder: !!options.skipEmailFinder,
             skipVerification: !!options.skipVerification,
             personalizeFirstLine: !!options.personalizeFirstLine,
+            onlyStage: options.onlyStage || null,
             dedupeStrategy: options.dedupeStrategy || 'skip',
             jobStartedAt: row.created_at ? new Date(row.created_at).toISOString() : null
         });

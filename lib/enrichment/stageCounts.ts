@@ -370,6 +370,8 @@ export function stageCountsToStages(
     const personalizeTotal = Math.max(
         personalized,
         personalizeProcessed,
+        // First lines only: no earlier stage feeds this one, so the cohort is the list.
+        opts.job && skipFounders && skipEmails && skipVerify && !emailsFromCsv ? processable : 0,
         num(counts.verification?.valid) + num(counts.verification?.validRisky)
     );
     const personalizeStatus = deriveStatus(personalizeProcessed, personalizeTotal || verified, {
