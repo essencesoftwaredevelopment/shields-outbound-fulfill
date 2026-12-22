@@ -97,6 +97,37 @@ curl -X POST 'http://localhost:4000/api/clients/essence-retention/calendly/book'
   }'
 ```
 
+### Book from an assessment link
+
+Send `lead` (the code from the page's `?lead=` parameter) and leave out name, email and website. The server fills them in from `contacts`, and they win over anything sent.
+
+```json
+{
+  "lead": "1041-55eWphgNnMSb_TyR",
+  "startTime": "2026-09-02T14:00:00.000Z",
+  "timezone": "America/New_York",
+  "questionsAndAnswers": [
+    { "question": "Phone", "answer": "+1 416-877-5536" }
+  ]
+}
+```
+
+Add the other custom questions as usual. The response holds only `status`, `startTime` and `eventType`, because links get forwarded and the page must not see the lead's email. An unknown code returns `404`; show the full form instead. A lead with no name on file returns `400` unless `firstName` is sent.
+
+### Look up a lead
+
+```
+GET /api/clients/essence-retention/assessment/lead?code=1041-55eWphgNnMSb_TyR
+→ 200 { "firstName": "Ada", "domain": "analytical.engine" }
+→ 404 unknown or changed code
+```
+
+`firstName` or `domain` can be `null`.
+
+**Setup:** set `ASSESSMENT_LINK_SECRET` in the server's `.env` (for example from `openssl rand -hex 32`) and restart the server and the workers. Use the same value everywhere. Changing it breaks links already sent. Without it, links go to the plain page and lookups return `404`.
+
+**Putting the link in emails:** use `{{assessment_url}}` in an autoresponder prompt or follow-up template, like `{{booking_url}}`. It is filled in for essence-retention only. Emails to a colleague get the plain page, so they don't book as the lead.
+
 ### Field reference
 
 | Field | Required | Notes |

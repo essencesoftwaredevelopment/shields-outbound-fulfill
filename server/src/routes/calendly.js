@@ -10,6 +10,13 @@ import {
 } from '../services/resendScope.js';
 import { listEventTypeAvailableTimes } from '../services/calendlyAvailability.js';
 import { bookEventInvitee } from '../services/calendlyBooking.js';
+import {
+    applyLeadToBookingBody,
+    findAssessmentLead,
+    publicBooking,
+    publicLead,
+    unknownLeadError
+} from '../services/assessmentLead.js';
 
 const router = express.Router();
 
@@ -61,13 +68,36 @@ router.get('/clients/:clientId/calendly/available-times', async (req, res) => {
     }
 });
 
+router.get('/clients/:clientId/assessment/lead', async (req, res) => {
+    try {
+        setNoStoreHeaders(res);
+        const scoped = await requireEssenceRetentionClient(req.params.clientId);
+        if (scoped.error) return res.status(scoped.error.status).json({ error: scoped.error.message });
+
+        const lead = await findAssessmentLead(req.query.code, scoped.clientRow.id);
+        if (!lead) throw unknownLeadError();
+        res.json(publicLead(lead));
+    } catch (error) {
+        sendError(res, error, 'Failed to load the lead.');
+    }
+});
+
 router.post('/clients/:clientId/calendly/book', async (req, res) => {
     try {
         setNoStoreHeaders(res);
         const scoped = await requireEssenceRetentionClient(req.params.clientId);
         if (scoped.error) return res.status(scoped.error.status).json({ error: scoped.error.message });
 
-        const result = await bookEventInvitee({ body: req.body || {} });
+        const body = req.body || {};
+        if (body.lead) {
+            // Assessment link: the lead's name, email and website come from us.
+            const lead = await findAssessmentLead(body.lead, scoped.clientRow.id);
+            if (!lead) throw unknownLeadError();
+            const booking = await bookEventInvitee({ body: applyLeadToBookingBody(body, lead) });
+            return res.status(201).json(publicBooking(booking));
+        }
+
+        const result = await bookEventInvitee({ body });
         res.status(201).json(result);
     } catch (error) {
         sendError(res, error, 'Failed to book Calendly event.');
