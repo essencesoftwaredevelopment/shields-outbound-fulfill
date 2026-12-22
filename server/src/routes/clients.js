@@ -71,6 +71,16 @@ import {
     runInstantlyRefill,
     updateRefillSettings
 } from '../services/instantlyRefill.js';
+import {
+    assertFeedNotRunning,
+    campaignHasEnabledFeed,
+    createCampaignFeed,
+    deleteCampaignFeed,
+    getCampaignFeed,
+    loadSendingOverview,
+    runCampaignFeed,
+    updateCampaignFeed
+} from '../services/instantlyCampaignFeeds.js';
 import { shouldUseAiFollowUpCopy } from '../services/warmFollowUpGeneration/prompt.js';
 import {
     getGenerationRun,
@@ -574,7 +584,7 @@ router.get('/clients/:clientId/instantly/lead-labels', requireAuth, async (req, 
     }
 });
 
-// Automatic Instantly lead cleanup (Info tab): settings, what a run would
+// Automatic Instantly lead cleanup (Sending tab): settings, what a run would
 // delete right now, and the latest run's summary.
 router.get('/clients/:clientId/instantly-cleanup', requireAuth, async (req, res) => {
     try {
@@ -654,7 +664,7 @@ router.put('/clients/:clientId/instantly-poll', requireAuth, async (req, res) =>
     }
 });
 
-// Automatic Instantly lead refill (Info tab): settings, the campaigns it can
+// Automatic Instantly lead refill from the lead bank (Sending tab): settings, the campaigns it can
 // target and the latest run. The preview is separate because it scans the lead bank.
 router.get('/clients/:clientId/instantly-refill', requireAuth, async (req, res) => {
     try {
@@ -710,6 +720,10 @@ router.put('/clients/:clientId/instantly-refill', requireAuth, async (req, res) 
         if (body.enabled === true && !campaignAfter) {
             return res.status(400).json({ error: 'Pick a campaign before turning the refill on.' });
         }
+        const enabledAfter = body.enabled !== undefined ? body.enabled : current?.enabled;
+        if (enabledAfter && await campaignHasEnabledFeed(row.id, campaignAfter)) {
+            return res.status(409).json({ error: 'A campaign feed already fills this campaign. Turn the feed off first.' });
+        }
         const settings = await updateRefillSettings(row.id, {
             enabled: body.enabled,
             campaignId: body.campaignId,
@@ -723,7 +737,7 @@ router.put('/clients/:clientId/instantly-refill', requireAuth, async (req, res) 
     }
 });
 
-// Start a run now (in the background; the Info tab polls the latest run).
+// Start a run now (in the background; the Sending tab polls the latest run).
 router.post('/clients/:clientId/instantly-refill/run', requireAuth, async (req, res) => {
     try {
         const { row, instantlyKey } = await requireClientWithInstantly(req.agencyId, req.params.clientId);
@@ -747,6 +761,135 @@ router.post('/clients/:clientId/instantly-refill/run', requireAuth, async (req, 
     } catch (error) {
         console.error('POST instantly-refill run error:', error?.message || error);
         res.status(error?.statusCode || 500).json({ error: error?.message || 'Failed to start the refill.' });
+    }
+});
+
+// Sending tab: the Instantly plan's lead allowance, leads in Instantly per
+// campaign, and campaign feeds (each campaign fed from its own lead list).
+router.get('/clients/:clientId/sending', requireAuth, async (req, res) => {
+    try {
+        setNoStoreHeaders(res);
+        const row = await resolveClientRow(req.agencyId, req.params.clientId);
+        if (!row) return res.status(404).json({ error: 'Client not found.' });
+        res.json(await loadSendingOverview({
+            agencyId: req.agencyId,
+            clientSqlId: Number(row.id),
+            instantlyKey: String(row.instantly_key || '').trim() || null,
+            refresh: String(req.query?.refresh || '') === '1'
+        }));
+    } catch (error) {
+        console.error('GET sending error:', error?.message || error);
+        res.status(error?.statusCode || 500).json({ error: error?.statusCode ? error.message : 'Failed to load the Sending tab.' });
+    }
+});
+
+function parseFeedBody(body, { requireCampaign = false } = {}) {
+    const out = {};
+    if (requireCampaign || body.campaignId !== undefined) {
+        if (typeof body.campaignId !== 'string' || !body.campaignId.trim()) return { error: 'campaignId is required.' };
+        out.campaignId = body.campaignId.trim();
+    }
+    if (body.enabled !== undefined) {
+        if (typeof body.enabled !== 'boolean') return { error: 'enabled must be a boolean.' };
+        out.enabled = body.enabled;
+    }
+    if (body.leadListId !== undefined) {
+        if (body.leadListId !== null && (!Number.isInteger(body.leadListId) || body.leadListId <= 0)) {
+            return { error: 'leadListId must be a list id or null.' };
+        }
+        out.leadListId = body.leadListId;
+    }
+    if (body.backlogDays !== undefined) {
+        if (!Number.isInteger(body.backlogDays) || body.backlogDays < 1 || body.backlogDays > 5) {
+            return { error: 'backlogDays must be a whole number between 1 and 5.' };
+        }
+        out.backlogDays = body.backlogDays;
+    }
+    return { value: out };
+}
+
+function parseFeedId(raw) {
+    const id = Number.parseInt(String(raw ?? ''), 10);
+    return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+// Body: { campaignId: string, leadListId?: number | null, backlogDays?: 1–5 }. Created off.
+router.post('/clients/:clientId/sending/feeds', requireAuth, async (req, res) => {
+    try {
+        const parsed = parseFeedBody(req.body || {}, { requireCampaign: true });
+        if (parsed.error) return res.status(400).json({ error: parsed.error });
+        const row = await resolveClientRow(req.agencyId, req.params.clientId);
+        if (!row) return res.status(404).json({ error: 'Client not found.' });
+        const { campaignId, leadListId, backlogDays } = parsed.value;
+        const feed = await createCampaignFeed(req.agencyId, Number(row.id), { campaignId, leadListId, backlogDays });
+        res.status(201).json({ feed });
+    } catch (error) {
+        console.error('POST sending feed error:', error?.message || error);
+        res.status(error?.statusCode || 500).json({ error: error?.statusCode ? error.message : 'Failed to add the campaign.' });
+    }
+});
+
+// Body: { enabled?: boolean, leadListId?: number | null, backlogDays?: 1–5 }
+router.put('/clients/:clientId/sending/feeds/:feedId', requireAuth, async (req, res) => {
+    try {
+        const feedId = parseFeedId(req.params.feedId);
+        if (!feedId) return res.status(400).json({ error: 'Invalid feed id.' });
+        const parsed = parseFeedBody(req.body || {});
+        if (parsed.error) return res.status(400).json({ error: parsed.error });
+        if (parsed.value.campaignId !== undefined) {
+            return res.status(400).json({ error: 'A feed\'s campaign can\'t be changed; remove it and add the other campaign.' });
+        }
+        const row = await resolveClientRow(req.agencyId, req.params.clientId);
+        if (!row) return res.status(404).json({ error: 'Client not found.' });
+        const feed = await updateCampaignFeed(req.agencyId, Number(row.id), feedId, parsed.value);
+        res.json({ feed });
+    } catch (error) {
+        console.error('PUT sending feed error:', error?.message || error);
+        res.status(error?.statusCode || 500).json({ error: error?.statusCode ? error.message : 'Failed to save the feed.' });
+    }
+});
+
+router.delete('/clients/:clientId/sending/feeds/:feedId', requireAuth, async (req, res) => {
+    try {
+        const feedId = parseFeedId(req.params.feedId);
+        if (!feedId) return res.status(400).json({ error: 'Invalid feed id.' });
+        const row = await resolveClientRow(req.agencyId, req.params.clientId);
+        if (!row) return res.status(404).json({ error: 'Client not found.' });
+        await assertFeedNotRunning(feedId);
+        const removed = await deleteCampaignFeed(req.agencyId, Number(row.id), feedId);
+        if (!removed) return res.status(404).json({ error: 'Feed not found.' });
+        res.json({ removed: true });
+    } catch (error) {
+        console.error('DELETE sending feed error:', error?.message || error);
+        res.status(error?.statusCode || 500).json({ error: error?.statusCode ? error.message : 'Failed to remove the feed.' });
+    }
+});
+
+// Start a feed run now, even when the feed is off (in the background; the tab polls).
+router.post('/clients/:clientId/sending/feeds/:feedId/run', requireAuth, async (req, res) => {
+    try {
+        const feedId = parseFeedId(req.params.feedId);
+        if (!feedId) return res.status(400).json({ error: 'Invalid feed id.' });
+        const { row } = await requireClientWithInstantly(req.agencyId, req.params.clientId);
+        const feed = await getCampaignFeed(req.agencyId, Number(row.id), feedId);
+        if (!feed) return res.status(404).json({ error: 'Feed not found.' });
+        if (!feed.lead_list_id) return res.status(400).json({ error: 'Pick a lead list first.' });
+        const refill = await getRefillSettings(row.id);
+        if (refill?.enabled && refill.campaign_id === feed.campaign_id) {
+            return res.status(409).json({ error: 'The lead bank refill already fills this campaign. Turn it off first.' });
+        }
+        await assertFeedNotRunning(feedId);
+        const label = `${req.agencyId}/${row.slug} feed ${feedId}`;
+        void runCampaignFeed({
+            feedId,
+            triggerSource: 'manual',
+            force: true,
+            logger: (m) => console.log(`[instantly-refill][${label}] ${m}`)
+        }).catch((error) => console.error(`[instantly-refill][${label}] failed:`, error?.message || error));
+        res.status(202).json({ started: true });
+    } catch (error) {
+        console.error('POST sending feed run error:', error?.message || error);
+        res.status(error?.statusCode || 500).json({ error: error?.message || 'Failed to start the feed.' });
     }
 });
 

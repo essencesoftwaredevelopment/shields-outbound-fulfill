@@ -54,7 +54,7 @@ const describeCategories = (counts: Partial<Record<CleanupCategory, number>> | u
     .join(" · ");
 
 /**
- * Info tab: automatic deletion of finished Instantly leads for this client.
+ * Sending tab: automatic deletion of finished Instantly leads for this client.
  * Server: GET/PUT /api/clients/:clientId/instantly-cleanup (services/instantlyCleanup.js).
  */
 export function InstantlyCleanupSettings({ clientId }: { clientId: string }) {

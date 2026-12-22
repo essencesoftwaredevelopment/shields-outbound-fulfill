@@ -1,7 +1,9 @@
 /**
  * Automatic refill of one Instantly campaign from the lead bank, per client
- * (opt-in on the client Info tab), so inboxes never sit idle because the
- * campaign ran out of new prospects.
+ * (opt-in on the client Sending tab), so inboxes never sit idle because the
+ * campaign ran out of new prospects. The run itself (runRefillEngine) is shared
+ * with campaign feeds, which take leads from a lead list instead
+ * (services/instantlyCampaignFeeds.js).
  *
  * Each run:
  *   1. syncs the target campaign, so the never-contacted backlog is current
@@ -73,6 +75,17 @@ const NEUTRAL_EVENT_TYPES = [
     'account_error',
     'pop_up_lead_magnet_viewed'
 ];
+
+/**
+ * SQL that is true when a saved first line can be sent. Failed generations are
+ * stored as text ("invalid", "[Generation failed]"), so "not empty" isn't enough.
+ */
+export function usableFirstLineSql(columnSql) {
+    return `(${columnSql} IS NOT NULL
+              AND BTRIM(${columnSql}) <> ''
+              AND LOWER(BTRIM(${columnSql})) <> 'invalid'
+              AND LOWER(BTRIM(${columnSql})) NOT LIKE '[generation failed%')`;
+}
 
 /** How many leads a run should add. Pure; exported for tests. */
 export function planRefill({ newLeadsPerDay, backlogDays, backlog }) {
@@ -180,9 +193,7 @@ export async function selectRefillCandidates(db, { agencyId, clientSqlId, target
               AND NOT p.bad AND NOT cp.bad AND NOT p.in_target
               AND (cp.touched_at IS NULL OR cp.touched_at < NOW() - make_interval(days => $4::int))
               AND p.full_name IS NOT NULL AND BTRIM(p.full_name) <> ''
-              AND p.personalization_first_line IS NOT NULL
-              AND BTRIM(p.personalization_first_line) <> ''
-              AND LOWER(BTRIM(p.personalization_first_line)) <> 'invalid'
+              AND ${usableFirstLineSql('p.personalization_first_line')}
             ORDER BY p.company_id, p.touched_at ASC NULLS FIRST, p.id
         )`;
     if (countOnly) {
@@ -208,7 +219,7 @@ export async function selectRefillCandidates(db, { agencyId, clientSqlId, target
 }
 
 /** Never-contacted leads currently in the campaign (what Instantly will start next). */
-async function countCampaignBacklog(sqlCampaignId) {
+export async function countCampaignBacklog(sqlCampaignId) {
     if (!sqlCampaignId) return 0;
     const { rows: [row] } = await pool.query(
         `SELECT COUNT(*)::int AS n
@@ -261,7 +272,7 @@ export async function updateRefillSettings(clientSqlId, { enabled, campaignId, c
 export async function getLatestRefillRun(clientSqlId) {
     const { rows: [row] } = await pool.query(
         `SELECT id, instantly_campaign_id, trigger_source, status, summary, error, started_at, completed_at
-         FROM instantly_refill_runs WHERE client_id = $1
+         FROM instantly_refill_runs WHERE client_id = $1 AND feed_id IS NULL
          ORDER BY started_at DESC LIMIT 1`,
         [clientSqlId]
     );
@@ -317,7 +328,9 @@ function summarizeCapacity(row) {
         sendsPerDay: row.sendsPerDay,
         inboxes: row.inboxes,
         steps: row.steps,
-        limitedBy: row.limitedBy
+        limitedBy: row.limitedBy,
+        // Draft campaign: from its own settings, before inboxes are sending.
+        ...(row.planned ? { planned: true } : {})
     };
 }
 
@@ -420,38 +433,50 @@ async function addToInstantly({ instantlyKey, instantlyCampaignId, sqlCampaignId
 }
 
 /**
- * Run the refill for one client. Scheduled runs require the client to be
- * enabled; `force` (manual/scripts) ignores the toggle. `dryRun` syncs and
- * plans, re-verifies nothing, adds nothing and records no run.
+ * One refill run against one campaign: record the run, sync the campaign, top
+ * its never-contacted backlog up to `backlogDays` of new-lead capacity from
+ * `selectCandidates`, re-verify stale emails, add, count what's left, report.
+ * Shared by the client-level refill (lead bank, below) and campaign feeds
+ * (a lead list, services/instantlyCampaignFeeds.js).
+ *
+ *   loadCapacity()                       → { capacity } or { skipped: reason }
+ *   selectCandidates({ sqlCampaignId, limit }) → rows in the order to add
+ *   countPoolLeft(sqlCampaignId)         → eligible leads left after the run
+ *   onRecorded()                         → after the run row exists (last-run time)
+ *   report({ status, error, summary })   → ntfy alerts; never throws
+ *
+ * `dryRun` syncs and plans, re-verifies nothing, adds nothing, records nothing.
  */
-export async function runInstantlyRefill({
+export async function runRefillEngine({
     agencyId,
     clientSqlId,
     clientSlug,
     instantlyKey,
+    instantlyCampaignId,
+    backlogDays,
+    feedId = null,
     triggerSource = 'scheduled',
-    force = false,
     dryRun = false,
+    summaryBase = {},
+    loadCapacity,
+    selectCandidates,
+    countPoolLeft,
+    onRecorded = async () => {},
+    report = async () => {},
     logger = () => {}
 }) {
-    const settings = await getRefillSettings(clientSqlId);
-    if (!settings) throw new Error(`Client ${clientSqlId} not found`);
-    if (!settings.enabled && !force) return { skipped: 'disabled' };
-    const instantlyCampaignId = settings.campaign_id;
-    if (!instantlyCampaignId) return { skipped: 'no campaign selected' };
-
     let run = null;
     if (!dryRun) {
         ({ rows: [run] } = await pool.query(
-            `INSERT INTO instantly_refill_runs (agency_id, client_id, instantly_campaign_id, trigger_source)
-             VALUES ($1, $2, $3, $4) RETURNING id, started_at`,
-            [agencyId, clientSqlId, instantlyCampaignId, triggerSource]
+            `INSERT INTO instantly_refill_runs (agency_id, client_id, instantly_campaign_id, trigger_source, feed_id)
+             VALUES ($1, $2, $3, $4, $5) RETURNING id, started_at`,
+            [agencyId, clientSqlId, instantlyCampaignId, triggerSource, feedId]
         ));
         // Attempt time, so a failing run waits for the next interval instead of retrying hourly.
-        await pool.query(`UPDATE clients SET instantly_refill_last_run_at = NOW() WHERE id = $1`, [clientSqlId]);
+        await onRecorded();
     }
 
-    const summary = { campaignId: instantlyCampaignId, cooldownDays: settings.cooldown_days, backlogDays: settings.backlog_days };
+    const summary = { campaignId: instantlyCampaignId, ...summaryBase, backlogDays };
     const finish = async (status, error = null) => {
         if (!run) return;
         await pool.query(
@@ -459,21 +484,14 @@ export async function runInstantlyRefill({
             [run.id, status, JSON.stringify(summary), error]
         );
         // ntfy alerts on known failure modes + catch-all; best effort, never throws.
-        await reportRefillRun({ clientSqlId, status, error, summary, logger }).catch((alertError) => {
+        await report({ status, error, summary }).catch((alertError) => {
             logger(`refill alerting failed: ${alertError?.message || alertError}`);
         });
     };
-    // Eligible leads left after this run, for the "lead bank running low" alert.
+    // Eligible leads left after this run, for the "running low" alert.
     const measurePoolLeft = async (sqlCampaignId) => {
         try {
-            const poolStats = await selectRefillCandidates(pool, {
-                agencyId,
-                clientSqlId,
-                targetSqlCampaignId: sqlCampaignId,
-                cooldownDays: settings.cooldown_days,
-                countOnly: true
-            });
-            summary.poolLeft = Number(poolStats?.total) || 0;
+            summary.poolLeft = Number(await countPoolLeft(sqlCampaignId)) || 0;
         } catch (error) {
             logger(`pool count failed: ${error?.message || error}`);
         }
@@ -486,19 +504,15 @@ export async function runInstantlyRefill({
         if (!sqlCampaignId) throw new Error(`Campaign ${instantlyCampaignId} is not synced`);
 
         // 2. How many to add.
-        const capacity = await loadCampaignNewLeadCapacity({ instantlyKey, instantlyCampaignId });
+        const { capacity, skipped } = await loadCapacity();
         if (!capacity) {
-            summary.skipped = 'campaign is not active';
-            logger('campaign is not active; nothing to do');
+            summary.skipped = skipped || 'campaign is not active';
+            logger(`${summary.skipped}; nothing to do`);
             await finish('completed');
             return { runId: run?.id ?? null, summary };
         }
         Object.assign(summary, { capacity: summarizeCapacity(capacity), backlog: await countCampaignBacklog(sqlCampaignId) });
-        Object.assign(summary, planRefill({
-            newLeadsPerDay: capacity.newLeadsPerDay,
-            backlogDays: settings.backlog_days,
-            backlog: summary.backlog
-        }));
+        Object.assign(summary, planRefill({ newLeadsPerDay: capacity.newLeadsPerDay, backlogDays, backlog: summary.backlog }));
         logger(`capacity ${capacity.newLeadsPerDay} new/day, backlog ${summary.backlog}, target ${summary.target}, adding ${summary.need}`);
         if (!summary.need) {
             summary.added = 0;
@@ -508,13 +522,7 @@ export async function runInstantlyRefill({
         }
 
         // 3. Who.
-        const candidates = await selectRefillCandidates(pool, {
-            agencyId,
-            clientSqlId,
-            targetSqlCampaignId: sqlCampaignId,
-            cooldownDays: settings.cooldown_days,
-            limit: Math.ceil(summary.need * REVERIFY_HEADROOM)
-        });
+        const candidates = await selectCandidates({ sqlCampaignId, limit: Math.ceil(summary.need * REVERIFY_HEADROOM) });
         const now = new Date();
         const stale = candidates.filter((row) => needsReverify(row.email_verify_completed_at, now));
         summary.candidates = candidates.length;
@@ -524,7 +532,7 @@ export async function runInstantlyRefill({
             summary.sample = candidates.slice(0, 10).map((row) => ({
                 email: row.email,
                 domain: row.domain,
-                lastTouch: row.touched_at,
+                lastTouch: row.touched_at ?? null,
                 verifiedAt: row.email_verify_completed_at
             }));
             return { runId: null, summary };
@@ -557,6 +565,56 @@ export async function runInstantlyRefill({
     }
 }
 
+/**
+ * Run the client-level refill (lead bank, longest-untouched first). Scheduled
+ * runs require the client to be enabled; `force` (manual/scripts) ignores the
+ * toggle. `dryRun` syncs and plans, re-verifies nothing, adds nothing and
+ * records no run.
+ */
+export async function runInstantlyRefill({
+    agencyId,
+    clientSqlId,
+    clientSlug,
+    instantlyKey,
+    triggerSource = 'scheduled',
+    force = false,
+    dryRun = false,
+    logger = () => {}
+}) {
+    const settings = await getRefillSettings(clientSqlId);
+    if (!settings) throw new Error(`Client ${clientSqlId} not found`);
+    if (!settings.enabled && !force) return { skipped: 'disabled' };
+    const instantlyCampaignId = settings.campaign_id;
+    if (!instantlyCampaignId) return { skipped: 'no campaign selected' };
+
+    const selectFromBank = ({ sqlCampaignId, limit = 0, countOnly = false }) => selectRefillCandidates(pool, {
+        agencyId,
+        clientSqlId,
+        targetSqlCampaignId: sqlCampaignId,
+        cooldownDays: settings.cooldown_days,
+        limit,
+        countOnly
+    });
+
+    return runRefillEngine({
+        agencyId,
+        clientSqlId,
+        clientSlug,
+        instantlyKey,
+        instantlyCampaignId,
+        backlogDays: settings.backlog_days,
+        triggerSource,
+        dryRun,
+        summaryBase: { cooldownDays: settings.cooldown_days },
+        loadCapacity: async () => ({ capacity: await loadCampaignNewLeadCapacity({ instantlyKey, instantlyCampaignId }) }),
+        selectCandidates: selectFromBank,
+        countPoolLeft: async (sqlCampaignId) => (await selectFromBank({ sqlCampaignId, countOnly: true }))?.total,
+        onRecorded: () => pool.query(`UPDATE clients SET instantly_refill_last_run_at = NOW() WHERE id = $1`, [clientSqlId]),
+        report: ({ status, error, summary }) => reportRefillRun({ clientSqlId, status, error, summary, logger }),
+        logger
+    });
+}
+
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 /** Adds leads in Instantly — local dev servers share the prod DB, so prod host only by default. */
@@ -579,7 +637,7 @@ async function listDueRefillClients() {
                 OR instantly_refill_last_run_at < NOW() - make_interval(secs => $1::float8))
            AND NOT EXISTS (
                SELECT 1 FROM instantly_refill_runs r
-               WHERE r.client_id = clients.id AND r.status = 'running'
+               WHERE r.client_id = clients.id AND r.feed_id IS NULL AND r.status = 'running'
                  AND r.started_at > NOW() - INTERVAL '6 hours'
            )
          ORDER BY instantly_refill_last_run_at NULLS FIRST`,
@@ -607,6 +665,10 @@ export async function runInstantlyRefillSweep() {
             console.error(`[instantly-refill][${label}] failed:`, error?.message || error);
         }
     }
+    // Campaign feeds (Sending tab). Imported here, not at the top, because that
+    // module builds on this one.
+    const { runDueCampaignFeeds } = await import('./instantlyCampaignFeeds.js');
+    await runDueCampaignFeeds();
 }
 
 export function startInstantlyRefillSweep() {

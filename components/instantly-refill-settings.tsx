@@ -69,7 +69,7 @@ function describeRun(run: NonNullable<RefillState["lastRun"]>) {
 }
 
 /**
- * Info tab: keeps one Instantly campaign's never-contacted backlog topped up
+ * Sending tab: keeps one Instantly campaign's never-contacted backlog topped up
  * with past leads that have gone longest without an email.
  * Server: /api/clients/:clientId/instantly-refill (services/instantlyRefill.js).
  */
@@ -203,8 +203,9 @@ export function InstantlyRefillSettings({ clientId }: { clientId: string }) {
 
   return (
     <div className="settings-field instantly-cleanup">
-      <span className="settings-field__label">Instantly lead refill</span>
+      <span className="settings-field__label">Lead bank refill (recycled leads)</span>
       <span className="settings-field__hint">
+        The older alternative to campaign feeds: instead of a planned list, it picks from the whole lead bank.
         Keeps a campaign stocked so the inboxes never run out of new prospects. Every few hours it tops the
         campaign&apos;s never-contacted backlog up to a few days of sending capacity with valid leads that have gone
         longest without an email. It skips anyone (or anyone at the same company) who bounced, unsubscribed, replied

@@ -27,8 +27,9 @@
  *
  * An issue is sent when it first appears, re-sent while it persists every
  * REPEAT_MS[severity], and a "resolved" message goes out when it clears. State
- * lives in clients.instantly_refill_alerts (migration 0074). Alerting is best
- * effort: it never fails or delays a refill.
+ * lives in clients.instantly_refill_alerts (migration 0074), or for a campaign
+ * feed in instantly_campaign_feeds.alerts (0091). Alerting is best effort: it
+ * never fails or delays a refill.
  */
 
 import { pool } from '../config/db.js';
@@ -63,7 +64,7 @@ export function classifyRefillError(message, { partial = false } = {}) {
             'critical',
             'Instantly workspace is full',
             `${lead}Instantly refused new leads: lead limit reached${limit ? ` (remaining uploads: ${limit[1]})` : ''}.`,
-            'Make sure Instantly lead cleanup is on for this client (Info tab) so finished leads are deleted, or raise the Instantly plan\'s lead limit.'
+            'Make sure Instantly lead cleanup is on for this client (Sending tab) so finished leads are deleted, or raise the Instantly plan\'s lead limit.'
         );
     }
     if (/rejected the API key|unauthori[sz]ed|\b401\b/i.test(text)) {
@@ -99,7 +100,7 @@ export function classifyRefillError(message, { partial = false } = {}) {
             'critical',
             'Refill campaign not found',
             raw,
-            'The campaign may have been deleted or moved in Instantly. Pick the campaign again on the Info tab.'
+            'The campaign may have been deleted or moved in Instantly. Pick the campaign again on the Sending tab.'
         );
     }
     return issue(
@@ -107,7 +108,7 @@ export function classifyRefillError(message, { partial = false } = {}) {
         'critical',
         partial ? 'Refill could not add every lead' : 'Refill failed',
         `${lead}${raw}`,
-        'Check the refill card on the Info tab and the server logs ([instantly-refill]).'
+        'Check the Sending tab and the server logs ([instantly-refill]).'
     );
 }
 
@@ -115,7 +116,8 @@ export function classifyRefillError(message, { partial = false } = {}) {
  * Issues for one recorded run. `summary` is instantly_refill_runs.summary;
  * `error` its error column (failed runs). Pure; exported for tests.
  */
-export function detectRefillIssues({ status, error = null, summary = {}, cleanupEnabled = true }) {
+export function detectRefillIssues({ status, error = null, summary = {}, cleanupEnabled = true, source = 'bank' }) {
+    const fromList = source === 'list';
     const issues = [];
     const s = summary || {};
     const need = Number(s.need) || 0;
@@ -134,7 +136,9 @@ export function detectRefillIssues({ status, error = null, summary = {}, cleanup
             'critical',
             'Refill campaign is not active',
             'The target campaign is paused, completed or a draft in Instantly, so it is not starting new prospects and nothing was added.',
-            'Resume the campaign in Instantly, or pick the active campaign on the Info tab.'
+            fromList
+                ? 'Resume the campaign in Instantly, or turn its feed off on the Sending tab.'
+                : 'Resume the campaign in Instantly, or pick the active campaign on the Sending tab.'
         ));
     }
 
@@ -168,9 +172,11 @@ export function detectRefillIssues({ status, error = null, summary = {}, cleanup
         issues.push(issue(
             'pool_exhausted',
             'critical',
-            'Lead bank ran out of eligible leads',
+            fromList ? 'Lead list ran out of leads to send' : 'Lead bank ran out of eligible leads',
             `Needed ${n(need)} new leads but only ${n(added)} could be added (${n(s.candidates)} eligible candidates).`,
-            'Import or enrich fresh leads for this client, or shorten the cooldown on the Info tab.'
+            fromList
+                ? 'Add leads to the campaign\'s list, or point the campaign at the next list on the Sending tab.'
+                : 'Import or enrich fresh leads for this client, or shorten the cooldown on the Sending tab.'
         ));
     }
 
@@ -194,9 +200,11 @@ export function detectRefillIssues({ status, error = null, summary = {}, cleanup
             issues.push(issue(
                 'pool_low',
                 'warning',
-                `Lead bank down to ${days(poolDays)} sending days`,
-                `${n(s.poolLeft)} eligible leads left for the refill at ${n(perDay)} new prospects/day.`,
-                'Import or enrich fresh leads for this client soon, or shorten the cooldown on the Info tab.'
+                `${fromList ? 'Lead list' : 'Lead bank'} down to ${days(poolDays)} sending days`,
+                `${n(s.poolLeft)} eligible leads left ${fromList ? 'on the list' : 'for the refill'} at ${n(perDay)} new prospects/day.`,
+                fromList
+                    ? 'Get the next lead list ready and point the campaign at it on the Sending tab.'
+                    : 'Import or enrich fresh leads for this client soon, or shorten the cooldown on the Sending tab.'
             ));
         }
     }
@@ -207,7 +215,7 @@ export function detectRefillIssues({ status, error = null, summary = {}, cleanup
             'warning',
             'Instantly lead cleanup is off',
             'Finished leads stay in Instantly and use up the workspace lead allowance; when it is full the refill stops (this happened 29 Oct to 2 Nov 2026).',
-            'Turn on Instantly lead cleanup on the Info tab.'
+            'Turn on Instantly lead cleanup on the Sending tab.'
         ));
     }
 
@@ -284,8 +292,8 @@ export function planAlerts({ state = {}, issues, scope, now = new Date() }) {
     return { send, resolved, nextState };
 }
 
-function clientInfoUrl(slug) {
-    return `${getPublicAppBaseUrl()}/clients/${encodeURIComponent(String(slug))}?tab=info`;
+function clientSendingUrl(slug) {
+    return `${getPublicAppBaseUrl()}/clients/${encodeURIComponent(String(slug))}?tab=sending`;
 }
 
 /** ntfy titles go in an HTTP header, which must be Latin-1. */
@@ -309,43 +317,78 @@ async function postNtfy(topic, { title, body, priority, tags, click }) {
     }
 }
 
-function formatRunLine(summary) {
+function formatRunLine(summary, fromList = false) {
     const s = summary || {};
     if (s.need == null) return null;
     const parts = [`backlog ${n(s.backlog)} of ${n(s.target)} target`, `added ${n(s.added)} of ${n(s.need)} needed`];
-    if (Number.isFinite(Number(s.poolLeft))) parts.push(`${n(s.poolLeft)} eligible left in the lead bank`);
+    if (Number.isFinite(Number(s.poolLeft))) {
+        parts.push(`${n(s.poolLeft)} ${fromList ? 'left on the lead list' : 'eligible left in the lead bank'}`);
+    }
     return `Last run: ${parts.join(', ')}.`;
+}
+
+/**
+ * Where an alert's state lives and how it is titled: the client-level refill
+ * (clients.instantly_refill_alerts) or one campaign feed
+ * (instantly_campaign_feeds.alerts).
+ */
+async function loadAlertTarget({ clientSqlId, feedId = null }) {
+    if (feedId) {
+        const { rows: [row] } = await pool.query(
+            `SELECT c.name, c.slug, c.ntfy_topic, f.alerts AS state,
+                    COALESCE(ic.name, f.instantly_campaign_id) AS campaign_name
+             FROM instantly_campaign_feeds f
+             JOIN clients c ON c.id = f.client_id
+             LEFT JOIN instantly_campaigns ic
+               ON ic.agency_id = f.agency_id AND ic.instantly_campaign_id = f.instantly_campaign_id
+             WHERE f.id = $1`,
+            [feedId]
+        );
+        if (!row) return null;
+        return {
+            ...row,
+            label: `${row.name} / ${row.campaign_name} feed`,
+            save: (state) => pool.query(`UPDATE instantly_campaign_feeds SET alerts = $2::jsonb WHERE id = $1`, [feedId, JSON.stringify(state)])
+        };
+    }
+    const { rows: [row] } = await pool.query(
+        `SELECT name, slug, ntfy_topic, instantly_refill_alerts AS state FROM clients WHERE id = $1`,
+        [clientSqlId]
+    );
+    if (!row) return null;
+    return {
+        ...row,
+        label: `${row.name} refill`,
+        save: (state) => pool.query(`UPDATE clients SET instantly_refill_alerts = $2::jsonb WHERE id = $1`, [clientSqlId, JSON.stringify(state)])
+    };
 }
 
 /**
  * Evaluate and send. Returns what was sent; never throws (alert failures are
  * logged and the state is left as it was, so the alert is retried next time).
  */
-async function processAlerts({ clientSqlId, issues, scope, summary = null, logger = () => {} }) {
+async function processAlerts({ clientSqlId, feedId = null, issues, scope, summary = null, logger = () => {} }) {
     try {
-        const { rows: [client] } = await pool.query(
-            `SELECT id, name, slug, ntfy_topic, instantly_refill_alerts AS state FROM clients WHERE id = $1`,
-            [clientSqlId]
-        );
-        if (!client) return { sent: 0, resolved: 0 };
-        const topic = String(client.ntfy_topic || '').trim();
-        const { send, resolved, nextState } = planAlerts({ state: client.state || {}, issues, scope });
+        const target = await loadAlertTarget({ clientSqlId, feedId });
+        if (!target) return { sent: 0, resolved: 0 };
+        const topic = String(target.ntfy_topic || '').trim();
+        const { send, resolved, nextState } = planAlerts({ state: target.state || {}, issues, scope });
         if (!topic) {
             if (send.length) logger(`refill alerts not sent (client has no ntfy topic): ${send.map((i) => i.key).join(', ')}`);
-            await saveState(clientSqlId, nextState);
+            await target.save(nextState);
             return { sent: 0, resolved: 0 };
         }
-        const click = clientInfoUrl(client.slug);
-        const runLine = formatRunLine(summary);
+        const click = clientSendingUrl(target.slug);
+        const runLine = formatRunLine(summary, Boolean(feedId));
         for (const item of send) {
             await postNtfy(topic, {
-                title: `${item.repeat ? 'Still: ' : ''}${item.headline} - ${client.name} refill`,
+                title: `${item.repeat ? 'Still: ' : ''}${item.headline} - ${target.label}`,
                 body: [
                     item.detail,
                     `Fix: ${item.fix}`,
                     runLine,
                     item.repeat ? `Ongoing since ${item.since}.` : null,
-                    `Info tab: ${click}`
+                    `Sending tab: ${click}`
                 ].filter(Boolean).join('\n'),
                 priority: item.severity === 'critical' ? 'high' : 'default',
                 tags: item.severity === 'critical' ? 'rotating_light,inbox_tray' : 'warning,inbox_tray',
@@ -355,15 +398,15 @@ async function processAlerts({ clientSqlId, issues, scope, summary = null, logge
         }
         for (const item of resolved) {
             await postNtfy(topic, {
-                title: `Resolved: ${item.headline} - ${client.name} refill`,
-                body: [runLine || 'The refill is no longer reporting this issue.', `Info tab: ${click}`].filter(Boolean).join('\n'),
+                title: `Resolved: ${item.headline} - ${target.label}`,
+                body: [runLine || 'The refill is no longer reporting this issue.', `Sending tab: ${click}`].filter(Boolean).join('\n'),
                 priority: 'low',
                 tags: 'white_check_mark,inbox_tray',
                 click
             });
             logger(`ntfy resolved sent: ${item.key}`);
         }
-        await saveState(clientSqlId, nextState);
+        await target.save(nextState);
         return { sent: send.length, resolved: resolved.length };
     } catch (error) {
         logger(`refill alerting failed: ${error?.message || error}`);
@@ -371,12 +414,8 @@ async function processAlerts({ clientSqlId, issues, scope, summary = null, logge
     }
 }
 
-async function saveState(clientSqlId, state) {
-    await pool.query(`UPDATE clients SET instantly_refill_alerts = $2::jsonb WHERE id = $1`, [clientSqlId, JSON.stringify(state)]);
-}
-
 /** After a recorded run (completed or failed). */
-export async function reportRefillRun({ clientSqlId, status, error = null, summary, logger }) {
+export async function reportRefillRun({ clientSqlId, feedId = null, status, error = null, summary, logger }) {
     let cleanupEnabled = true;
     try {
         const { rows: [row] } = await pool.query(`SELECT instantly_cleanup_enabled FROM clients WHERE id = $1`, [clientSqlId]);
@@ -384,11 +423,11 @@ export async function reportRefillRun({ clientSqlId, status, error = null, summa
     } catch {
         // Unknown: don't raise cleanup_off on a failed read.
     }
-    const issues = detectRefillIssues({ status, error, summary, cleanupEnabled });
-    return processAlerts({ clientSqlId, issues, scope: 'run', summary, logger });
+    const issues = detectRefillIssues({ status, error, summary, cleanupEnabled, source: feedId ? 'list' : 'bank' });
+    return processAlerts({ clientSqlId, feedId, issues, scope: 'run', summary, logger });
 }
 
-/** Hourly, from the refill sweep: stuck or missing runs for every enabled client. */
+/** Hourly, from the refill sweep: stuck or missing runs for every enabled client and campaign feed. */
 export async function runRefillWatchdog({ logger = () => {} } = {}) {
     const { rows } = await pool.query(
         `SELECT c.id, c.slug, c.instantly_refill_last_run_at,
@@ -396,7 +435,7 @@ export async function runRefillWatchdog({ logger = () => {} } = {}) {
          FROM clients c
          LEFT JOIN LATERAL (
              SELECT id, status, started_at FROM instantly_refill_runs
-             WHERE client_id = c.id ORDER BY started_at DESC LIMIT 1
+             WHERE client_id = c.id AND feed_id IS NULL ORDER BY started_at DESC LIMIT 1
          ) r ON TRUE
          WHERE c.instantly_refill_enabled = TRUE AND c.instantly_refill_campaign_id IS NOT NULL`
     );
@@ -408,6 +447,29 @@ export async function runRefillWatchdog({ logger = () => {} } = {}) {
             issues,
             scope: 'watchdog',
             logger: (m) => logger(`[${row.slug}] ${m}`)
+        });
+    }
+
+    // Campaign feeds that are on and have a list.
+    const { rows: feeds } = await pool.query(
+        `SELECT f.id, f.client_id, f.last_run_at, c.slug,
+                r.id AS run_id, r.status, r.started_at
+         FROM instantly_campaign_feeds f
+         JOIN clients c ON c.id = f.client_id
+         LEFT JOIN LATERAL (
+             SELECT id, status, started_at FROM instantly_refill_runs
+             WHERE feed_id = f.id ORDER BY started_at DESC LIMIT 1
+         ) r ON TRUE
+         WHERE f.enabled = TRUE AND f.lead_list_id IS NOT NULL`
+    );
+    for (const row of feeds) {
+        const latestRun = row.run_id ? { id: row.run_id, status: row.status, started_at: row.started_at } : null;
+        await processAlerts({
+            clientSqlId: row.client_id,
+            feedId: row.id,
+            issues: detectWatchdogIssues({ latestRun, enabledSince: row.last_run_at }),
+            scope: 'watchdog',
+            logger: (m) => logger(`[${row.slug} feed ${row.id}] ${m}`)
         });
     }
 }

@@ -36,6 +36,10 @@ const MetricsTab = dynamic(
     () => import("@/components/metrics/MetricsTab").then((mod) => mod.MetricsTab),
     { ssr: false },
 );
+const SendingTab = dynamic(
+    () => import("@/components/sending-tab").then((mod) => mod.SendingTab),
+    { ssr: false },
+);
 const InstantlyEventAnalyticsChart = dynamic(
     () => import("@/components/instantly-event-analytics-chart"),
     { ssr: false },
@@ -61,16 +65,13 @@ import {
 import { CreditExhaustionNotice } from "@/components/credit-exhaustion-notice";
 import { ProviderCredits } from "@/components/provider-credits";
 import { CopyableId } from "@/components/copyable-id";
-import { InstantlyCleanupSettings } from "@/components/instantly-cleanup-settings";
 import { InstantlyPollSettings } from "@/components/instantly-poll-settings";
-import { InstantlyRefillSettings } from "@/components/instantly-refill-settings";
 import { buildInstantlyCardModel, buildMetaAdsCardModel, buildStageCardModel, buildStoreQualifyCardModel, formatStageCost, type StageCardModel } from "@/lib/pipeline/stageCardModel";
 import { useConfirm } from "@/components/confirm-dialog";
 import { LeadActivityFilterRow } from "@/components/lead-activity-filter-row";
 import { AppMultiSelect, AppSelect } from "@/components/app-select";
 import { LeadToolbarMoreMenu } from "@/components/lead-toolbar-more-menu";
 import { StoreLeadsImportModal } from "@/components/storeleads-import-modal";
-import { SendingRunwayCard } from "@/components/sending-runway-card";
 import { DatePicker } from "@/components/date-picker";
 import {
     DEFAULT_ACTIVITY_OP,
@@ -1849,7 +1850,7 @@ type ExistingDomainExportScope = 'founders' | 'emails' | 'personalization';
 type DomainListExportKind = 'new' | 'not-run';
 
 // Deal Flow (components/deal-flow) is hidden for now; ?tab=deal-flow falls back to Analytics.
-const CLIENT_TABS = ["analytics", "metrics", "info", "campaigns", "leads", "follow-ups"] as const;
+const CLIENT_TABS = ["analytics", "metrics", "info", "campaigns", "sending", "leads", "follow-ups"] as const;
 type ClientTab = typeof CLIENT_TABS[number];
 
 /** All Leads search + the filter builder live in the URL so a refresh keeps them. */
@@ -10204,6 +10205,12 @@ export default function ClientPage() {
                             Pipeline
                         </button>
                         <button
+                            className={`tab-nav__button ${activeTab === "sending" ? "tab-nav__button--active" : ""}`}
+                            onClick={() => selectTab("sending")}
+                        >
+                            Sending
+                        </button>
+                        <button
                             className={`tab-nav__button ${activeTab === "leads" ? "tab-nav__button--active" : ""}`}
                             onClick={() => selectTab("leads")}
                         >
@@ -10582,8 +10589,6 @@ export default function ClientPage() {
                             </div>
                                 );
                             })()}
-
-                            {clientId && <SendingRunwayCard clientId={clientId} />}
 
                             <InstantlyEventAnalyticsChart
                                 rows={
@@ -12106,9 +12111,7 @@ export default function ClientPage() {
                                     )}
                                 </div>
                             </label>
-                            {clientId && <InstantlyCleanupSettings clientId={clientId} />}
                             {clientId && <InstantlyPollSettings clientId={clientId} />}
-                            {clientId && <InstantlyRefillSettings clientId={clientId} />}
                             <div className="settings-field">
                                 <span className="settings-field__label">Instantly CSV Merge Import</span>
                                 <span className="settings-field__hint" style={{ marginBottom: '0.5rem' }}>
@@ -12152,6 +12155,9 @@ export default function ClientPage() {
 
                     {/* Metrics Tab */}
                     {activeTab === "metrics" && clientId && <MetricsTab clientId={clientId} />}
+
+                    {/* Sending Tab: Instantly workspace, campaign feeds, cleanup, runway */}
+                    {activeTab === "sending" && clientId && <SendingTab clientId={clientId} />}
 
                     {/* Follow-Ups Tab */}
                     {activeTab === "follow-ups" && (
