@@ -4,7 +4,7 @@
  * so with its stricter `followUp` rules. The agent reads the thread, researches
  * the store and decides whether to send, skip this touch or end the sequence.
  */
-import { pinAssessmentLinks } from '../assessmentLead.js';
+import { pinAssessmentLinks } from '../assessmentLinks.js';
 import { pool } from '../../config/db.js';
 import {
     callPopupFormGenerate,

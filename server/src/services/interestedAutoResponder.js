@@ -42,7 +42,7 @@ import {
     deliveryPromptBlock,
     serializeDelivery
 } from './draftDelivery.js';
-import { pinAssessmentLinks, unsignAssessmentLinks } from './assessmentLead.js';
+import { pinAssessmentLinks, unsignAssessmentLinks } from './assessmentLinks.js';
 
 const DEFAULT_MODEL = String(process.env.INTERESTED_AUTORESPONDER_MODEL || 'gpt-5.5').trim() || 'gpt-5.5';
 const REVIEW_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;

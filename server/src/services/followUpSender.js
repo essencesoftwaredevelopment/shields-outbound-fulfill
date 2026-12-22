@@ -16,7 +16,7 @@
 import { pool } from '../config/db.js';
 import { buildInstantlyForwardPayload, sendInstantlyForward, sendInstantlyReply } from './instantlyState.js';
 import { doNotEmailSql, isContactDoNotEmail } from './doNotEmail.js';
-import { buildAssessmentUrl, unsignAssessmentLinks } from './assessmentLead.js';
+import { buildAssessmentUrl, unsignAssessmentLinks } from './assessmentLinks.js';
 import { isEssenceRetentionClient } from './resendScope.js';
 import crypto from 'crypto';
 
