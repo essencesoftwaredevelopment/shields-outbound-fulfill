@@ -36,6 +36,10 @@ const MetricsTab = dynamic(
     () => import("@/components/metrics/MetricsTab").then((mod) => mod.MetricsTab),
     { ssr: false },
 );
+const PreCallReminderSettings = dynamic(
+    () => import("@/components/pre-call-reminder-settings").then((mod) => mod.PreCallReminderSettings),
+    { ssr: false }
+);
 const SendingTab = dynamic(
     () => import("@/components/sending-tab").then((mod) => mod.SendingTab),
     { ssr: false },
@@ -12299,6 +12303,8 @@ export default function ClientPage() {
                                     </div>
                                 )}
                             </div>
+
+                            {clientId ? <PreCallReminderSettings clientId={clientId} /> : null}
 
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
                                 <div>

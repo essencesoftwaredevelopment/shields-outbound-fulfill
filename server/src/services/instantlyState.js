@@ -3268,6 +3268,37 @@ export async function sendInstantlyForward(apiKey, forwardPayload) {
     }
 }
 
+/**
+ * Send an email that starts its own thread, via POST /api/v2/emails/test.
+ * Replies and forwards carry In-Reply-To/References headers for the email they
+ * hang on, whatever the subject, so mail apps can file them in that thread; this
+ * is Instantly's only send without a parent email. It takes HTML only and does
+ * not show the sent email in Unibox. Never retried: it must not go twice.
+ *
+ * Instantly reports some failures as a 200 with an `error`. Errors carry
+ * `instantlyStatus`, unset when the email may have gone out anyway.
+ */
+export async function sendInstantlyNewEmail(apiKey, { eaccount, to, subject, html }) {
+    const response = await fetch(`${INSTANTLY_API_BASE_URL}/api/v2/emails/test`, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/json',
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ eaccount, to_address_email_list: to, subject, body: { html } }),
+        signal: AbortSignal.timeout(INSTANTLY_REQUEST_TIMEOUT_MS)
+    });
+    const payload = await response.json().catch(() => null);
+    if (response.ok && payload?.status === 'success') return payload;
+
+    const message = payload?.display_message || payload?.message || payload?.error || response.statusText || 'no confirmation';
+    const error = new Error(`Instantly send failed (${response.status}): ${message}`);
+    if (!response.ok) error.instantlyStatus = response.status;
+    else if (payload?.error && !payload.send_outcome_unknown) error.instantlyStatus = 400;
+    throw error;
+}
+
 const LEAD_LABELS_PAGE_LIMIT = 100;
 const LEAD_LABELS_MAX_PAGES = 10;
 

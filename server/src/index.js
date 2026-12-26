@@ -31,6 +31,7 @@ import leadListsRouter from './routes/leadLists.js';
 import storeLeadsRouter from './routes/storeLeads.js';
 import calendlyWebhookRouter from './routes/calendlyWebhook.js';
 import calendlyRouter from './routes/calendly.js';
+import preCallRemindersRouter from './routes/preCallReminders.js';
 import fathomWebhookRouter from './routes/fathomWebhook.js';
 import resendWebhookRouter from './routes/resendWebhook.js';
 import { requestJobsShutdown, cancelActiveJobsOnShutdown } from './services/jobPipeline.js';
@@ -39,6 +40,7 @@ import { startAnalyticsSnapshotSweep } from './services/analyticsSnapshots.js';
 import { startInstantlyCleanupSweep } from './services/instantlyCleanup.js';
 import { startInstantlyPollReconcileSweep } from './services/instantlyPollReconcile.js';
 import { startInstantlyRefillSweep } from './services/instantlyRefill.js';
+import { startPreCallReminderSweep } from './services/preCallReminders.js';
 import { warmSendingRunways } from './services/sendingRunway.js';
 
 const app = express();
@@ -128,6 +130,7 @@ app.use('/api', metricsRouter);
 app.use('/api', leadListsRouter);
 app.use('/api', storeLeadsRouter);
 app.use('/api', calendlyRouter);
+app.use('/api', preCallRemindersRouter);
 app.use('/webhook', webhooksRouter);
 
 app.get('/health', (req, res) => {
@@ -138,6 +141,7 @@ let stopAnalyticsSnapshotSweep = () => {};
 let stopInstantlyCleanupSweep = () => {};
 let stopInstantlyPollReconcileSweep = () => {};
 let stopInstantlyRefillSweep = () => {};
+let stopPreCallReminderSweep = () => {};
 
 const server = app.listen(PORT, async () => {
     if (env.DB_WRITE_FREEZE) {
@@ -154,6 +158,7 @@ const server = app.listen(PORT, async () => {
     stopInstantlyCleanupSweep = startInstantlyCleanupSweep();
     stopInstantlyPollReconcileSweep = startInstantlyPollReconcileSweep();
     stopInstantlyRefillSweep = startInstantlyRefillSweep();
+    stopPreCallReminderSweep = startPreCallReminderSweep();
     // Warm the sending-runway cache so the first Metrics/Analytics view after a
     // deploy doesn't wait on Instantly. Production only: local dev shares the DB.
     if (process.env.NODE_ENV === 'production') {
@@ -203,6 +208,7 @@ async function gracefulShutdown(signal) {
     stopInstantlyCleanupSweep();
     stopInstantlyPollReconcileSweep();
     stopInstantlyRefillSweep();
+    stopPreCallReminderSweep();
 
     try {
         const cancelled = await cancelActiveJobsOnShutdown('Interrupted (server shutdown)');
