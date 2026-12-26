@@ -1,6 +1,6 @@
 -- 0092_pre_call_reminders.sql
 -- Purpose: reminder emails before a booked Calendly call, sent from the
--- Instantly inbox that was talking to the lead, under a new subject.
+-- Instantly inbox that was talking to the lead, as a new thread.
 -- Off by default for every client.
 -- - pre_call_reminder_steps: [{ key, minutes_before, subject, html }]. Copy and
 --   timing live here so they can change without a deploy.
@@ -28,7 +28,6 @@ CREATE TABLE IF NOT EXISTS pre_call_reminder_sends (
     status           TEXT NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'sent', 'failed', 'unknown', 'skipped')),
     error_message    TEXT,
-    instantly_email_id TEXT,
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_pre_call_reminder_sends_step UNIQUE (booking_id, step_key)

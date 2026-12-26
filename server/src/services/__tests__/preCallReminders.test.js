@@ -2,7 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { buildReminderPayload, dueSteps, greetingName, renderReminder, sendReminder } from '../preCallReminders.js';
+import { sendInstantlyNewEmail } from '../instantlyState.js';
+import { dueSteps, greetingName, renderReminder, sendReminder } from '../preCallReminders.js';
 
 const migration = readFileSync(new URL('../../../migrations/0092_pre_call_reminders.sql', import.meta.url), 'utf8');
 const steps = JSON.parse(migration.split('$json$')[1]);
@@ -47,7 +48,7 @@ describe('renderReminder', () => {
     it('uses the invitee\'s time zone and booking links', () => {
         const day = renderReminder(dayBefore, { booking, signature: '<div>Rachel</div>', now: new Date('2026-12-22T04:31:00Z') });
         assert.equal(day.subject, 'Your call with Dr. Mehlman tomorrow');
-        assert.match(day.text, /tomorrow at 10:30\sPM CST/);
+        assert.match(day.html, /tomorrow at 10:30\sPM CST/);
         assert.match(day.html, /href="https:\/\/us05web\.zoom\.us\/j\/1\?pwd=a&amp;x=1"/);
         assert.match(day.html, /reschedulings\/abc/);
         assert.match(day.html, /Rachel/);
@@ -61,8 +62,8 @@ describe('renderReminder', () => {
             booking: { ...booking, location: null, timezone: 'Nope/Zone', invitee_name: '<b>Eve</b>', raw_invitee: {} },
             now: new Date('2026-12-22T04:31:00Z')
         });
-        assert.match(out.text, /calendar invite/);
-        assert.match(out.text, /UTC/);
+        assert.match(out.html, /calendar invite/);
+        assert.match(out.html, /UTC/);
         assert.doesNotMatch(out.html, /<b>Eve/);
     });
 
@@ -74,7 +75,7 @@ describe('renderReminder', () => {
 });
 
 describe('sendReminder', () => {
-    function fakeDb({ claim = true, thread = { eaccount: 'rachel@m.org', email_id: 'e1' }, blocked = false } = {}) {
+    function fakeDb({ claim = true, eaccount = 'rachel@m.org', blocked = false } = {}) {
         const updates = [];
         let deleted = false;
         return {
@@ -86,7 +87,7 @@ describe('sendReminder', () => {
                 if (sql.includes('DELETE FROM pre_call_reminder_sends')) { deleted = true; return { rows: [] }; }
                 if (sql.includes('AS blocked')) return { rows: [{ blocked }] };
                 if (sql.includes('lead_unsubscribed')) return { rows: [] };
-                if (sql.includes('AS email_id')) return { rows: thread ? [thread] : [] };
+                if (sql.includes('AS eaccount')) return { rows: eaccount ? [{ eaccount }] : [] };
                 if (sql.includes('FROM email_accounts')) return { rows: [{ signature: '<div>Rachel</div>' }] };
                 throw new Error(`unexpected query: ${sql}`);
             }
@@ -94,16 +95,14 @@ describe('sendReminder', () => {
     }
     const run = (db, send) => sendReminder({ booking, step: hourBefore, apiKey: 'k', now: new Date('2026-12-23T03:31:00Z'), db, send });
 
-    it('sends to the invitee from the lead\'s inbox without the old thread', async () => {
+    it('sends to the invitee from the lead\'s inbox', async () => {
         const db = fakeDb();
         const calls = [];
-        const result = await run(db, async (key, payload) => { calls.push(payload); return { id: 'sent-1' }; });
+        const result = await run(db, async (key, payload) => { calls.push(payload); return { status: 'success' }; });
         assert.equal(result.status, 'sent');
         assert.equal(calls.length, 1);
         assert.equal(calls[0].eaccount, 'rachel@m.org');
-        assert.equal(calls[0].reply_to_uuid, 'e1');
-        assert.equal(calls[0].to_address_email_list, 'nikki@school.edu');
-        assert.equal(calls[0].include_original_body, false);
+        assert.equal(calls[0].to, 'nikki@school.edu');
         assert.equal(db.updates[0][1], 'sent');
     });
 
@@ -111,7 +110,7 @@ describe('sendReminder', () => {
         const send = async () => assert.fail('should not send');
         assert.equal((await run(fakeDb({ claim: false }), send)).status, 'already_handled');
         assert.equal((await run(fakeDb({ blocked: true }), send)).reason, 'do_not_email');
-        assert.equal((await run(fakeDb({ thread: null }), send)).reason, 'no_sending_account');
+        assert.equal((await run(fakeDb({ eaccount: null }), send)).reason, 'no_sending_account');
     });
 
     it('retries only a rate limit; an unanswered send is recorded as unknown', async () => {
@@ -125,11 +124,30 @@ describe('sendReminder', () => {
     });
 });
 
-it('buildReminderPayload keeps the fresh subject', () => {
-    const payload = buildReminderPayload({
-        thread: { eaccount: 'a@b.c', email_id: 'e' },
-        rendered: { subject: 'New', html: '<p>x</p>', text: 'x' },
-        to: 'z@y.x'
+describe('sendInstantlyNewEmail', () => {
+    const answer = async (t, status, body) => {
+        const calls = [];
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+            calls.push({ url, body: JSON.parse(init.body) });
+            return new Response(JSON.stringify(body), { status });
+        });
+        const result = await sendInstantlyNewEmail('k', { eaccount: 'a@b.c', to: 'z@y.x', subject: 'New', html: '<p>x</p>' })
+            .then(() => 'sent', (error) => error.instantlyStatus ?? 'unknown');
+        return { result, calls };
+    };
+
+    it('sends with no parent email', async (t) => {
+        const { result, calls } = await answer(t, 200, { status: 'success' });
+        assert.equal(result, 'sent');
+        assert.match(calls[0].url, /\/api\/v2\/emails\/test$/);
+        assert.deepEqual(calls[0].body, { eaccount: 'a@b.c', to_address_email_list: 'z@y.x', subject: 'New', body: { html: '<p>x</p>' } });
     });
-    assert.equal(payload.subject, 'New');
+
+    it('treats a 200 with an error as a failure', async (t) => {
+        assert.equal((await answer(t, 200, { error: 'ACC_AUTH_ERROR' })).result, 400);
+        t.mock.restoreAll();
+        assert.equal((await answer(t, 200, { error: 'ACC_UNKNOWN_ERROR', send_outcome_unknown: true })).result, 'unknown');
+        t.mock.restoreAll();
+        assert.equal((await answer(t, 429, { message: 'slow down' })).result, 429);
+    });
 });

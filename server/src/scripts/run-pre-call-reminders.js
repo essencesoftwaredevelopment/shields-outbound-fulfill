@@ -9,10 +9,10 @@
  */
 
 import { pool } from '../config/db.js';
-import { sendInstantlyForward } from '../services/instantlyState.js';
+import { sendInstantlyNewEmail } from '../services/instantlyState.js';
 import {
-    buildReminderPayload,
-    findSendingThread,
+    findSendingAccount,
+    loadSignature,
     parseReminderSteps,
     renderReminder,
     runPreCallReminders
@@ -34,17 +34,14 @@ async function sendTest({ to, bookingId, stepKey }) {
     if (!booking) throw new Error(`No booking ${bookingId}`);
     const steps = parseReminderSteps(booking.steps).filter((step) => !stepKey || step.key === stepKey);
     if (!steps.length) throw new Error('No matching reminder step for this client');
-    const thread = await findSendingThread(pool, booking.contact_id);
-    if (!thread) throw new Error('No sending account found for this lead');
-    const { rows: accounts } = await pool.query(
-        `SELECT signature FROM email_accounts WHERE client_id = $1 AND LOWER(email) = LOWER($2)`,
-        [booking.client_id, thread.eaccount]
-    );
+    const eaccount = await findSendingAccount(pool, booking.contact_id);
+    if (!eaccount) throw new Error('No sending account found for this lead');
+    const signature = await loadSignature(pool, booking.client_id, eaccount);
     for (const step of steps) {
         const now = new Date(new Date(booking.start_time).getTime() - step.minutes_before * 60_000);
-        const rendered = renderReminder(step, { booking, signature: accounts[0]?.signature || '', now });
-        await sendInstantlyForward(booking.instantly_key, buildReminderPayload({ thread, rendered, to }));
-        console.log(`Sent "${rendered.subject}" from ${thread.eaccount} to ${to}`);
+        const rendered = renderReminder(step, { booking, signature, now });
+        await sendInstantlyNewEmail(booking.instantly_key, { eaccount, to, ...rendered });
+        console.log(`Sent "${rendered.subject}" from ${eaccount} to ${to}`);
     }
 }
 

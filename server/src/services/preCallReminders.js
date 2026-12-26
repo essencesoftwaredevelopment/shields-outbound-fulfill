@@ -4,9 +4,8 @@
  * clients.pre_call_reminder_steps).
  *
  * Each reminder goes to whoever booked, from the Instantly inbox that was
- * talking to the lead, under its own subject. Instantly has no "compose"
- * endpoint: /emails/reply stays in the old thread, so this uses /emails/forward
- * with a fresh subject and without the original email in the body.
+ * talking to the lead, as a new thread (see sendInstantlyNewEmail). The sent
+ * email is not in Instantly's Unibox; pre_call_reminder_sends keeps a copy.
  *
  * A step is due from `minutes_before` the call until a quarter of that time has
  * passed. Later than that, or when the call was booked after the step's moment,
@@ -16,8 +15,8 @@
 import { pool } from '../config/db.js';
 import { formatCallDateRelative } from './discoveryCallResend.js';
 import { isContactDoNotEmail } from './doNotEmail.js';
-import { htmlToPlainText, renderTemplate, sanitizeHtml, splitPersonName } from './followUpSender.js';
-import { buildInstantlyForwardPayload, sendInstantlyForward } from './instantlyState.js';
+import { renderTemplate, sanitizeHtml, splitPersonName } from './followUpSender.js';
+import { sendInstantlyNewEmail } from './instantlyState.js';
 
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const LATE_FRACTION = 0.25;
@@ -104,29 +103,24 @@ export function renderReminder(step, { booking, signature = '', now = new Date()
     const html = sanitizeHtml(renderTemplate(step.html, htmlVars));
     // One line only: the name comes from a public booking form.
     const subject = renderTemplate(step.subject, text).replace(/\s+/g, ' ').trim();
-    return { subject, html, text: htmlToPlainText(html) };
+    return { subject, html };
 }
 
-/**
- * The inbox that was talking to this lead and one of its emails to hang the
- * send on. Both come from the same event, because Instantly only accepts an
- * email id together with the inbox it belongs to.
- */
-export async function findSendingThread(db, contactId) {
+/** The inbox that was talking to this lead: the one they last wrote to, else the last one we used. */
+export async function findSendingAccount(db, contactId) {
     const { rows } = await db.query(
-        `SELECT email_account AS eaccount, reply_to_uuid AS email_id
+        `SELECT email_account AS eaccount
          FROM contact_instantly_events
          WHERE contact_id = $1
            AND email_account IS NOT NULL
-           AND reply_to_uuid IS NOT NULL
          ORDER BY (event_type = 'reply_received') DESC, event_timestamp DESC, id DESC
          LIMIT 1`,
         [contactId]
     );
-    return rows[0] || null;
+    return rows[0]?.eaccount || null;
 }
 
-async function loadSignature(db, clientId, eaccount) {
+export async function loadSignature(db, clientId, eaccount) {
     const { rows } = await db.query(
         `SELECT signature FROM email_accounts WHERE client_id = $1 AND LOWER(email) = LOWER($2)`,
         [clientId, eaccount]
@@ -159,31 +153,17 @@ async function claimStep(db, booking, step) {
     return rows[0]?.id || null;
 }
 
-async function finishStep(db, sendId, { status, error = null, eaccount = null, subject = null, html = null, emailId = null }) {
+async function finishStep(db, sendId, { status, error = null, eaccount = null, subject = null, html = null }) {
     await db.query(
         `UPDATE pre_call_reminder_sends
          SET status = $2, error_message = $3, eaccount = $4, subject = $5, html = $6,
-             instantly_email_id = $7, updated_at = NOW()
+             updated_at = NOW()
          WHERE id = $1`,
-        [sendId, status, error, eaccount, subject, html, emailId]
+        [sendId, status, error, eaccount, subject, html]
     );
 }
 
-export function buildReminderPayload({ thread, rendered, to }) {
-    return {
-        ...buildInstantlyForwardPayload({
-            replyToUuid: thread.email_id,
-            eaccount: thread.eaccount,
-            subject: rendered.subject,
-            html: rendered.html,
-            text: rendered.text,
-            recipients: { to: [to] }
-        }),
-        include_original_body: false
-    };
-}
-
-export async function sendReminder({ booking, step, apiKey, now = new Date(), db = pool, send = sendInstantlyForward }) {
+export async function sendReminder({ booking, step, apiKey, now = new Date(), db = pool, send = sendInstantlyNewEmail }) {
     const sendId = await claimStep(db, booking, step);
     if (!sendId) return { status: 'already_handled' };
 
@@ -196,17 +176,17 @@ export async function sendReminder({ booking, step, apiKey, now = new Date(), db
         };
         if (await isContactDoNotEmail(db, booking.contact_id)) return await skip('do_not_email');
         if (await unsubscribedSinceBooking(db, booking)) return await skip('unsubscribed');
-        const thread = await findSendingThread(db, booking.contact_id);
-        if (!thread) return await skip('no_sending_account');
+        const eaccount = await findSendingAccount(db, booking.contact_id);
+        if (!eaccount) return await skip('no_sending_account');
 
-        const signature = await loadSignature(db, booking.client_id, thread.eaccount);
+        const signature = await loadSignature(db, booking.client_id, eaccount);
         const rendered = renderReminder(step, { booking, signature, now });
-        Object.assign(record, { eaccount: thread.eaccount, subject: rendered.subject, html: rendered.html });
+        Object.assign(record, { eaccount, ...rendered });
 
         sending = true;
-        const response = await send(apiKey, buildReminderPayload({ thread, rendered, to: booking.invitee_email }));
-        await finishStep(db, sendId, { status: 'sent', ...record, emailId: response?.id || null });
-        return { status: 'sent', eaccount: thread.eaccount, subject: rendered.subject };
+        await send(apiKey, { eaccount, to: booking.invitee_email, ...rendered });
+        await finishStep(db, sendId, { status: 'sent', ...record });
+        return { status: 'sent', eaccount, subject: rendered.subject };
     } catch (error) {
         if (error?.instantlyStatus === 429) {
             // Refused before sending: free the step so the next sweep tries again.
