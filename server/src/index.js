@@ -31,6 +31,7 @@ import leadListsRouter from './routes/leadLists.js';
 import storeLeadsRouter from './routes/storeLeads.js';
 import calendlyWebhookRouter from './routes/calendlyWebhook.js';
 import calendlyRouter from './routes/calendly.js';
+import preCallRemindersRouter from './routes/preCallReminders.js';
 import fathomWebhookRouter from './routes/fathomWebhook.js';
 import resendWebhookRouter from './routes/resendWebhook.js';
 import { requestJobsShutdown, cancelActiveJobsOnShutdown } from './services/jobPipeline.js';
@@ -129,6 +130,7 @@ app.use('/api', metricsRouter);
 app.use('/api', leadListsRouter);
 app.use('/api', storeLeadsRouter);
 app.use('/api', calendlyRouter);
+app.use('/api', preCallRemindersRouter);
 app.use('/webhook', webhooksRouter);
 
 app.get('/health', (req, res) => {

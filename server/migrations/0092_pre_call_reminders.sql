@@ -2,8 +2,8 @@
 -- Purpose: reminder emails before a booked Calendly call, sent from the
 -- Instantly inbox that was talking to the lead, as a new thread.
 -- Off by default for every client.
--- - pre_call_reminder_steps: [{ key, minutes_before, subject, html }]. Copy and
---   timing live here so they can change without a deploy.
+-- - pre_call_reminder_steps: [{ key, minutes_before, subject, body }], edited in
+--   the client's Follow-ups tab. Bodies are plain text with {{placeholders}}.
 -- - pre_call_reminder_sends: one row per booking + step, claimed before the
 --   send, so a reminder can never go out twice.
 
@@ -46,13 +46,13 @@ SET pre_call_reminder_steps = $json$[
         "key": "day_before",
         "minutes_before": 1440,
         "subject": "Your call with Dr. Mehlman {{call_day}}",
-        "html": "<p>Hi {{greeting_name}},</p><p>You're booked with Dr. Mehlman {{call_time}}.</p>{{join_line}}<p>If you have questions about the QBank or student access, reply here and I'll pass them to Dr. Mehlman before you speak.</p>{{reschedule_line}}{{signature}}"
+        "body": "Hi {{name}},\n\nYou're booked with Dr. Mehlman {{call_time}}.\n\nJoin here: {{join_link}}\n\nIf you have questions about the QBank or student access, reply here and I'll pass them to Dr. Mehlman before you speak.\n\nNeed another time? {{reschedule_link}}"
     },
     {
         "key": "hour_before",
         "minutes_before": 60,
         "subject": "Dr. Mehlman at {{call_clock}}",
-        "html": "<p>Hi {{greeting_name}},</p><p>Your call with Dr. Mehlman starts at {{call_clock}}.</p>{{join_line}}<p>Running late? Reply here and I'll let Dr. Mehlman know.</p>{{signature}}"
+        "body": "Hi {{name}},\n\nYour call with Dr. Mehlman starts at {{call_clock}}.\n\nJoin here: {{join_link}}\n\nRunning late? Reply here and I'll let Dr. Mehlman know."
     }
 ]$json$::jsonb
 WHERE slug = 'mehlman-medical'

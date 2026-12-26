@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { sendInstantlyNewEmail } from '../instantlyState.js';
-import { dueSteps, greetingName, renderReminder, sendReminder } from '../preCallReminders.js';
+import {
+    dueSteps,
+    greetingName,
+    renderReminder,
+    sendReminder,
+    sendTestReminder,
+    validateReminderSteps
+} from '../preCallReminders.js';
 
 const migration = readFileSync(new URL('../../../migrations/0092_pre_call_reminders.sql', import.meta.url), 'utf8');
 const steps = JSON.parse(migration.split('$json$')[1]);
@@ -44,6 +51,41 @@ describe('dueSteps', () => {
     });
 });
 
+it('keeps a short reminder due for longer than one sweep', () => {
+    const short = [{ ...hourBefore, minutes_before: 10 }];
+    const at = (now) => dueSteps({ steps: short, startTime: START, bookedAt: booking.created_at, now: new Date(now) }).length;
+    assert.equal(at('2026-12-23T04:28:00Z'), 1);
+    assert.equal(at('2026-12-23T04:30:00Z'), 0);
+});
+
+describe('validateReminderSteps', () => {
+    const reject = (step, pattern) => assert.throws(
+        () => validateReminderSteps([{ ...hourBefore, ...step }]),
+        (error) => error.statusCode === 400 && pattern.test(error.message)
+    );
+
+    it('accepts the seeded steps unchanged', () => {
+        assert.deepEqual(validateReminderSteps(steps), steps);
+    });
+
+    it('sorts by time, keeps keys and gives new steps their own', () => {
+        const out = validateReminderSteps([hourBefore, { ...dayBefore, key: undefined }, { ...dayBefore, key: 'hour_before', minutes_before: 2880 }]);
+        assert.deepEqual(out.map((step) => step.minutes_before), [2880, 1440, 60]);
+        assert.equal(out[2].key, 'hour_before');
+        assert.equal(new Set(out.map((step) => step.key)).size, 3);
+    });
+
+    it('explains what is wrong', () => {
+        reject({ minutes_before: 5 }, /between 10 minutes/);
+        reject({ minutes_before: 1.5 }, /between 10 minutes/);
+        reject({ subject: ' ' }, /add a subject/);
+        reject({ body: '' }, /add a body/);
+        reject({ body: 'Hi {{first_name}}' }, /\{\{first_name\}\} is not a placeholder/);
+        reject({ subject: 'Join {{join_link}}' }, /only works in the body/);
+        assert.throws(() => validateReminderSteps([hourBefore, { ...dayBefore, minutes_before: 60 }]), /already goes out/);
+    });
+});
+
 describe('renderReminder', () => {
     it('uses the invitee\'s time zone and booking links', () => {
         const day = renderReminder(dayBefore, { booking, signature: '<div>Rachel</div>', now: new Date('2026-12-22T04:31:00Z') });
@@ -65,6 +107,12 @@ describe('renderReminder', () => {
         assert.match(out.html, /calendar invite/);
         assert.match(out.html, /UTC/);
         assert.doesNotMatch(out.html, /<b>Eve/);
+        assert.doesNotMatch(out.html, /Need another time/);
+    });
+
+    it('treats the typed body as text, with links and line breaks', () => {
+        const out = renderReminder({ subject: 'S', body: 'A <i>b</i> & {{name}}\nSee https://a.co/x?y=1&z=2.' }, { booking });
+        assert.equal(out.html, '<p>A &lt;i&gt;b&lt;/i&gt; &amp; Nikki<br>See <a href="https://a.co/x?y=1&amp;z=2" target="_blank" rel="noopener noreferrer">https://a.co/x?y=1&amp;z=2</a>.</p>');
     });
 
     it('greets people by title or first name', () => {
@@ -121,6 +169,26 @@ describe('sendReminder', () => {
         assert.equal((await run(fakeDb(), fail(400))).status, 'failed');
         assert.equal((await run(fakeDb(), fail(502))).status, 'unknown');
         assert.equal((await run(fakeDb(), fail(undefined))).status, 'unknown');
+    });
+});
+
+describe('sendTestReminder', () => {
+    it('goes only to the tester, with the latest booking filled in', async () => {
+        const db = {
+            async query(sql) {
+                if (sql.includes('FROM calendly_bookings')) return { rows: [booking] };
+                if (sql.includes('AS eaccount')) return { rows: [{ eaccount: 'rachel@m.org' }] };
+                if (sql.includes('FROM email_accounts')) return { rows: [{ signature: '<div>Rachel</div>' }] };
+                throw new Error(`unexpected query: ${sql}`);
+            }
+        };
+        const calls = [];
+        const run = (to) => sendTestReminder({ clientId: 33, apiKey: 'k', step: dayBefore, to, db, send: async (key, email) => calls.push(email) });
+        await run('me@agency.com');
+        assert.equal(calls[0].to, 'me@agency.com');
+        assert.match(calls[0].html, /tomorrow at 10:30/);
+        await assert.rejects(run('me@agency.com, nikki@school.edu'), /one email address/);
+        assert.equal(calls.length, 1);
     });
 });
 
