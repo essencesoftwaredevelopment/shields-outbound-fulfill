@@ -48,7 +48,7 @@ const InstantlyEventAnalyticsChart = dynamic(
     () => import("@/components/instantly-event-analytics-chart"),
     { ssr: false },
 );
-import { CalendarCheck, Download, Filter, MailX, MessageCircleCheck, MessageCircleReply, Pause, Play, SendHorizontal, X } from "lucide-react";
+import { CalendarCheck, ChevronDown, Download, Filter, Mail, MailX, MessageCircleCheck, MessageCircleReply, Pause, Play, SendHorizontal, X } from "lucide-react";
 import {
     ALL_PIPELINE_STAGE_KEYS,
     isShoppingAuditPipelineJob,
@@ -2864,6 +2864,10 @@ export default function ClientPage() {
     // Automated warm follow-up sequence state for the open lead (null until loaded).
     const [leadWarmFollowUp, setLeadWarmFollowUp] = useState<LeadWarmFollowUpState | null>(null);
     const [removingWarmFollowUp, setRemovingWarmFollowUp] = useState(false);
+    // Which quick action in the lead modal is unfolded (one at a time).
+    const [leadQuickAction, setLeadQuickAction] = useState<'status' | 'reply' | null>(null);
+    // Campaign row in the lead modal whose warm follow-up details are unfolded.
+    const [openFollowUpRow, setOpenFollowUpRow] = useState<string | null>(null);
     const [expandedLeadActivityIds, setExpandedLeadActivityIds] = useState<string[]>([]);
     const [leadsLoading, setLeadsLoading] = useState(false);
     const [leadsLoadingMore, setLeadsLoadingMore] = useState(false);
@@ -2920,6 +2924,8 @@ export default function ClientPage() {
     useEffect(() => {
         setLeadModalTab('detail');
         setShowLeadAdvanced(false);
+        setLeadQuickAction(null);
+        setOpenFollowUpRow(null);
         setExpandedLeadActivityIds([]);
         setEmailCopied(false);
         setPhoneCopied(false);
@@ -16411,118 +16417,179 @@ export default function ClientPage() {
                                 <>
 
                             {/* Campaign Outcomes — signal, not logs */}
-                            {selectedLead.campaignsData && selectedLead.campaignsData.length > 0 && (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginBottom: '1.25rem' }}>
-                                    {selectedLead.campaignsData.map((campaign, idx) => {
-                                        const interest = (campaign.interestStatus || '').toLowerCase().replace(/[_ ]+/g, ' ').trim();
-                                        const leadStatus = (campaign.leadStatus || '').toLowerCase().replace(/[_ ]+/g, ' ').trim();
-                                        const raw = interest || leadStatus;
-
-                                        const negativeStatuses = ['bounced', 'bad fit', 'risky'];
-                                        const neutralStatuses = ['contacted', 'not yet contacted', 'out of office', 'reply received'];
-                                        const positiveStatuses = ['meeting booked', 'won', 'interested', 'warm follow up', 'lead interested'];
-                                        const isDayN = /^day \d+$/i.test(raw);
-
-                                        const isNegative = negativeStatuses.includes(raw);
-                                        const isPositive = positiveStatuses.includes(raw) || isDayN;
-                                        const isNeutral = neutralStatuses.includes(raw) || (!raw || raw === '—');
-
-                                        const icon = isPositive ? '✅' : isNegative ? '❌' : '📨';
-                                        const statusText = campaign.interestStatus
-                                            ? formatInstantlyStateLabel(campaign.interestStatus)
-                                            : formatInstantlyStateLabel(campaign.leadStatus) || 'Not yet contacted';
-
-                                        const rowBg = isPositive
-                                            ? 'rgba(34, 197, 94, 0.08)'
-                                            : isNegative
-                                                ? 'rgba(239, 68, 68, 0.08)'
-                                                : 'var(--app-surface-3)';
-                                        const rowBorder = isPositive
-                                            ? 'rgba(34, 197, 94, 0.2)'
-                                            : isNegative
-                                                ? 'rgba(239, 68, 68, 0.2)'
-                                                : 'var(--app-border)';
-                                        const statusColor = isPositive
-                                            ? 'var(--app-success-text)'
-                                            : isNegative
-                                                ? 'var(--app-danger-text)'
-                                                : 'var(--app-text-ghost)';
-
-                                        const bounceDate = campaign.lastBounceAt ? new Date(campaign.lastBounceAt) : null;
-                                        const bounceDateStr = bounceDate
-                                            ? bounceDate.toLocaleDateString('en-GB', {
-                                                day: 'numeric',
-                                                month: 'short',
-                                                ...(bounceDate.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {})
-                                            })
-                                            : null;
-
-                                        return (
-                                            <div key={idx} style={{
-                                                display: 'flex',
-                                                flexDirection: 'column',
-                                                gap: '0.2rem',
-                                                padding: '0.5rem 0.65rem',
-                                                background: rowBg,
-                                                borderRadius: '8px',
-                                                border: `1px solid ${rowBorder}`,
-                                            }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                                    <span style={{ fontSize: '1rem', flexShrink: 0 }}>{icon}</span>
-                                                    <span style={{
-                                                        fontSize: '0.88rem',
+                            {(() => {
+                                const campaigns = selectedLead.campaignsData || [];
+                                const followUps = leadWarmFollowUp?.campaigns || [];
+                                const isSameCampaign = (item: LeadWarmFollowUpState['campaigns'][number], campaignId: string) =>
+                                    item.instantly_campaign_id === campaignId || String(item.campaign_id) === campaignId;
+                                const rows = [
+                                    ...campaigns.map((campaign) => ({
+                                        key: campaign.campaignId,
+                                        name: campaign.campaignName,
+                                        status: campaign.interestStatus || campaign.leadStatus || '',
+                                        bouncedAt: campaign.lastBounceAt || null,
+                                        followUp: followUps.find((item) => isSameCampaign(item, campaign.campaignId)) || null
+                                    })),
+                                    // A running sequence always gets a row, so it can always be stopped.
+                                    ...followUps
+                                        .filter((item) => item.active && !campaigns.some((campaign) => isSameCampaign(item, campaign.campaignId)))
+                                        .map((item) => ({
+                                            key: `follow-up-${item.campaign_id}`,
+                                            name: item.campaign_name || 'Campaign',
+                                            status: 'warm follow up',
+                                            bouncedAt: null,
+                                            followUp: item
+                                        }))
+                                ];
+                                if (rows.length === 0) return null;
+                                const formatDate = (value: string) => {
+                                    const date = new Date(value);
+                                    return date.toLocaleDateString('en-GB', {
+                                        day: 'numeric',
+                                        month: 'short',
+                                        ...(date.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {})
+                                    });
+                                };
+                                return (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', marginBottom: '0.75rem' }}>
+                                        {rows.map((row) => {
+                                            const statusText = row.status ? formatInstantlyStateLabel(row.status) : 'Not yet contacted';
+                                            const isDayN = /^day[_ ]\d+$/i.test(row.status.trim());
+                                            const followUp = row.followUp;
+                                            const detailsOpen = Boolean(followUp) && openFollowUpRow === row.key;
+                                            // Same height as the Stop button beside it.
+                                            const chipStyle = { gap: '0.45rem', flexShrink: 0, height: 32, padding: '0 0.85rem', fontSize: '0.875rem' };
+                                            const chipContent = (
+                                                <>
+                                                    <span aria-hidden="true" style={{
+                                                        width: 9,
+                                                        height: 9,
+                                                        borderRadius: '50%',
+                                                        flexShrink: 0,
+                                                        background: isDayN ? 'var(--app-event-positive)' : getInstantlyActivityColor(row.status, statusText)
+                                                    }} />
+                                                    <span style={{ textTransform: 'capitalize' }}>{statusText}</span>
+                                                    {row.bouncedAt && (
+                                                        <span style={{ fontWeight: 400 }}>{formatDate(row.bouncedAt)}</span>
+                                                    )}
+                                                </>
+                                            );
+                                            return (
+                                                <div key={row.key} style={{
+                                                    display: 'flex',
+                                                    flexWrap: 'wrap',
+                                                    alignItems: 'center',
+                                                    gap: '0.5rem',
+                                                    padding: '0.8rem 0.9rem',
+                                                    borderRadius: '12px',
+                                                    border: '1px solid var(--app-border-strong)'
+                                                }}>
+                                                    <Mail size={18} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--app-text-high)' }} />
+                                                    <span title={row.name} style={{
+                                                        fontSize: '1rem',
+                                                        fontWeight: 700,
                                                         color: 'var(--app-text-high)',
-                                                        flex: '1 1 auto',
+                                                        flex: followUp ? '1 1 8rem' : '1 1 5rem',
                                                         minWidth: 0,
                                                         overflow: 'hidden',
                                                         textOverflow: 'ellipsis',
                                                         whiteSpace: 'nowrap'
                                                     }}>
-                                                        {campaign.campaignName}
+                                                        {row.name}
                                                     </span>
-                                                    <span style={{
-                                                        fontSize: '0.8rem',
-                                                        fontWeight: 600,
-                                                        color: statusColor,
-                                                        flexShrink: 0,
-                                                        textTransform: 'capitalize'
-                                                    }}>
-                                                        {statusText}
-                                                    </span>
+                                                    {followUp ? (
+                                                        <button
+                                                            type="button"
+                                                            className="lead-pastel-chip"
+                                                            aria-expanded={detailsOpen}
+                                                            aria-controls={`lead-follow-up-${row.key}`}
+                                                            title={detailsOpen ? 'Hide warm follow-up details' : 'Show warm follow-up details'}
+                                                            onClick={() => setOpenFollowUpRow(detailsOpen ? null : row.key)}
+                                                            style={{ ...chipStyle, cursor: 'pointer' }}
+                                                        >
+                                                            {chipContent}
+                                                            <ChevronDown size={14} aria-hidden="true" style={{ flexShrink: 0, transform: detailsOpen ? 'rotate(180deg)' : undefined }} />
+                                                        </button>
+                                                    ) : (
+                                                        <span className="lead-pastel-chip" style={chipStyle}>{chipContent}</span>
+                                                    )}
+                                                    {followUp?.active && (
+                                                        <button
+                                                            type="button"
+                                                            className="destructive-button destructive-button--compact"
+                                                            onClick={handleRemoveFromWarmFollowUps}
+                                                            disabled={removingWarmFollowUp}
+                                                            style={{ marginLeft: 'auto' }}
+                                                            aria-label="Stop warm follow-ups"
+                                                            title="Stop warm follow-ups"
+                                                        >
+                                                            {removingWarmFollowUp ? 'Stopping…' : 'Stop'}
+                                                        </button>
+                                                    )}
+                                                    {followUp && detailsOpen && (
+                                                        <div id={`lead-follow-up-${row.key}`} style={{
+                                                            flex: '1 0 100%',
+                                                            borderTop: '1px solid var(--app-border)',
+                                                            paddingTop: '0.5rem',
+                                                            fontSize: '0.78rem',
+                                                            color: 'var(--app-text-mid)'
+                                                        }}>
+                                                            {[
+                                                                followUp.active
+                                                                    ? 'Warm follow-ups running'
+                                                                    : `Warm follow-ups stopped${followUp.blocked_at ? ` on ${formatDate(followUp.blocked_at)}` : ''}`,
+                                                                !followUp.active && followUp.blocked_by
+                                                                    ? formatInstantlyActivityLabel(followUp.blocked_by)
+                                                                    : null,
+                                                                `${followUp.sent_count} sent`,
+                                                                `Started ${formatDate(followUp.anchor_at)}`
+                                                            ].filter(Boolean).join(' · ')}
+                                                        </div>
+                                                    )}
                                                 </div>
-                                                {bounceDateStr && (
-                                                    <span style={{
-                                                        fontSize: '0.72rem',
-                                                        color: 'var(--app-text-ghost)',
-                                                        paddingLeft: '1.6rem'
-                                                    }}>
-                                                        {bounceDateStr}
-                                                    </span>
-                                                )}
-                                            </div>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            })()}
+
+                            {/* Quick actions — each unfolds its own controls below */}
+                            {(selectedLead.campaignsData || []).length > 0 && (
+                                <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                                    {([
+                                        { key: 'status', label: 'Change Instantly Status' },
+                                        { key: 'reply', label: 'Reply' }
+                                    ] as const).map((action) => {
+                                        const open = leadQuickAction === action.key;
+                                        return (
+                                            <button
+                                                key={action.key}
+                                                type="button"
+                                                className="secondary-button"
+                                                aria-expanded={open}
+                                                aria-controls={`lead-quick-action-${action.key}`}
+                                                onClick={() => setLeadQuickAction(open ? null : action.key)}
+                                                style={{
+                                                    flex: '1 1 auto',
+                                                    height: 36,
+                                                    minHeight: 36,
+                                                    padding: '0 0.75rem',
+                                                    whiteSpace: 'nowrap',
+                                                    fontSize: '0.8125rem',
+                                                    ...(open ? { background: 'var(--app-surface-hover)', borderColor: 'var(--app-text)' } : {})
+                                                }}
+                                            >
+                                                {action.label}
+                                                <ChevronDown size={14} aria-hidden="true" style={{ flexShrink: 0, transform: open ? 'rotate(180deg)' : undefined }} />
+                                            </button>
                                         );
                                     })}
                                 </div>
                             )}
 
-                            {/* Manual Instantly status — above activity so ops can mark without waiting on webhooks */}
-                            {(selectedLead.campaignsData || []).length > 0 && (
-                                <div style={{
-                                    borderTop: '1px solid var(--app-border)',
-                                    paddingTop: '0.75rem',
-                                    marginBottom: '1rem',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: '0.45rem'
-                                }}>
-                                    <p style={{
-                                        margin: 0,
-                                        fontSize: '0.75rem',
-                                        fontWeight: 600,
-                                        textTransform: 'uppercase',
-                                        letterSpacing: '0.06em',
-                                        color: 'var(--app-text-ghost)'
-                                    }}>Instantly status</p>
+                            {/* Change Instantly status — lets ops mark a lead without waiting on webhooks */}
+                            {leadQuickAction === 'status' && (selectedLead.campaignsData || []).length > 0 && (
+                                <div id="lead-quick-action-status" style={{ marginBottom: '1rem' }}>
                                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
                                         {(selectedLead.campaignsData || []).length > 1 && (
                                             <AppSelect
@@ -16559,7 +16626,7 @@ export default function ClientPage() {
                                                 || instantlyLeadLabelsLoading
                                             }
                                             onClick={handleSaveLeadInstantlyStatus}
-                                            style={{ flexShrink: 0, padding: '0.35rem 0.75rem', fontSize: '0.8rem' }}
+                                            style={{ flex: '0 0 auto', height: 36, minHeight: 36, padding: '0 0.9rem', fontSize: '0.8rem' }}
                                         >
                                             {savingLeadInstantlyStatus ? 'Saving…' : 'Apply'}
                                         </button>
@@ -16567,71 +16634,8 @@ export default function ClientPage() {
                                 </div>
                             )}
 
-                            {/* Warm follow-ups — automated sequence state, with a manual opt-out */}
-                            {leadWarmFollowUp && leadWarmFollowUp.campaigns.length > 0 && (() => {
-                                const active = leadWarmFollowUp.campaigns.find((campaign) => campaign.active) || null;
-                                const latest = active || leadWarmFollowUp.campaigns[0];
-                                const formatDate = (value: string | null) => (value
-                                    ? new Date(value).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-                                    : null);
-                                const stoppedBy = latest.blocked_by
-                                    ? formatInstantlyActivityLabel(latest.blocked_by)
-                                    : null;
-                                return (
-                                    <div style={{
-                                        borderTop: '1px solid var(--app-border)',
-                                        paddingTop: '0.75rem',
-                                        marginBottom: '1rem',
-                                        display: 'flex',
-                                        flexDirection: 'column',
-                                        gap: '0.45rem'
-                                    }}>
-                                        <p style={{
-                                            margin: 0,
-                                            fontSize: '0.75rem',
-                                            fontWeight: 600,
-                                            textTransform: 'uppercase',
-                                            letterSpacing: '0.06em',
-                                            color: 'var(--app-text-ghost)'
-                                        }}>Warm follow-ups</p>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                                            <span style={{
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '0.4rem',
-                                                fontSize: '0.82rem',
-                                                color: 'var(--app-text-high)'
-                                            }}>
-                                                <span aria-hidden="true" style={{
-                                                    width: 7,
-                                                    height: 7,
-                                                    borderRadius: '50%',
-                                                    background: active ? 'var(--app-event-warm-followup)' : 'var(--app-text-ghost)',
-                                                    flexShrink: 0
-                                                }} />
-                                                {active ? 'In sequence' : 'Stopped'}
-                                            </span>
-                                            <span style={{ fontSize: '0.76rem', color: 'var(--app-text-faint)', flex: '1 1 12rem', minWidth: 0 }}>
-                                                {active
-                                                    ? `${latest.campaign_name || 'Campaign'} · ${latest.sent_count} sent · since ${formatDate(latest.anchor_at)}`
-                                                    : `${stoppedBy || 'Stopped'}${latest.blocked_at ? ` on ${formatDate(latest.blocked_at)}` : ''} · ${latest.sent_count} sent`}
-                                            </span>
-                                            {active && (
-                                                <button
-                                                    type="button"
-                                                    className="destructive-button destructive-button--compact"
-                                                    onClick={handleRemoveFromWarmFollowUps}
-                                                    disabled={removingWarmFollowUp}
-                                                >
-                                                    {removingWarmFollowUp ? 'Removing…' : 'Remove from warm follow-ups'}
-                                                </button>
-                                            )}
-                                        </div>
-                                    </div>
-                                );
-                            })()}
-
-                            {/* Free-hand reply — goes out through Instantly on the lead's latest thread */}
+                            {/* Free-hand reply — goes out through Instantly on the lead's latest thread.
+                                Hidden rather than unmounted when folded, so a half-written reply survives. */}
                             {(selectedLead.campaignsData || []).length > 0 && (() => {
                                 const replyCampaigns = selectedLead.campaignsData || [];
                                 const uploadingCount = leadReplyEditorState.uploading;
@@ -16650,47 +16654,35 @@ export default function ClientPage() {
                                     return leadReplyContext.reason || 'Could not resolve the Instantly thread.';
                                 })();
                                 return (
-                                    <div style={{
-                                        borderTop: '1px solid var(--app-border)',
-                                        paddingTop: '0.75rem',
+                                    <div id="lead-quick-action-reply" style={{
                                         marginBottom: '1rem',
-                                        display: 'flex',
+                                        display: leadQuickAction === 'reply' ? 'flex' : 'none',
                                         flexDirection: 'column',
                                         gap: '0.5rem'
                                     }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                            <p style={{
-                                                margin: 0,
-                                                fontSize: '0.75rem',
-                                                fontWeight: 600,
-                                                textTransform: 'uppercase',
-                                                letterSpacing: '0.06em',
-                                                color: 'var(--app-text-ghost)'
-                                            }}>Reply</p>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                                <button
-                                                    type="button"
-                                                    className="secondary-button secondary-button--active"
-                                                    onClick={() => handleForceGenerateLeadDraft(selectedLead.id, leadReplyEffectiveCampaignId)}
-                                                    disabled={generatingLeadDraft || leadReplySending || !leadReplyEffectiveCampaignId}
-                                                    title="Draft an autoresponder reply from this thread, even if the lead was never marked interested"
-                                                    style={{ flex: '0 0 auto', height: 'auto', minHeight: 0, padding: '0.25rem 0.6rem', fontSize: '0.72rem' }}
-                                                >
-                                                    {generatingLeadDraft ? 'Drafting…' : '✨ Generate draft'}
-                                                </button>
-                                                {replyCampaigns.length > 1 && (
-                                                    <AppSelect
-                                                        value={leadReplyEffectiveCampaignId}
-                                                        disabled={leadReplySending || generatingLeadDraft}
-                                                        triggerClassName="min-w-[8.75rem] flex-[0_1_220px]"
-                                                        options={replyCampaigns.map((campaign) => ({
-                                                            value: campaign.campaignId,
-                                                            label: campaign.campaignName || campaign.campaignId
-                                                        }))}
-                                                        onChange={setLeadReplyCampaignId}
-                                                    />
-                                                )}
-                                            </div>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                            <button
+                                                type="button"
+                                                className="secondary-button secondary-button--active"
+                                                onClick={() => handleForceGenerateLeadDraft(selectedLead.id, leadReplyEffectiveCampaignId)}
+                                                disabled={generatingLeadDraft || leadReplySending || !leadReplyEffectiveCampaignId}
+                                                title="Draft an autoresponder reply from this thread, even if the lead was never marked interested"
+                                                style={{ flex: '0 0 auto', height: 'auto', minHeight: 0, padding: '0.25rem 0.6rem', fontSize: '0.72rem' }}
+                                            >
+                                                {generatingLeadDraft ? 'Drafting…' : '✨ Generate draft'}
+                                            </button>
+                                            {replyCampaigns.length > 1 && (
+                                                <AppSelect
+                                                    value={leadReplyEffectiveCampaignId}
+                                                    disabled={leadReplySending || generatingLeadDraft}
+                                                    triggerClassName="min-w-[8.75rem] flex-[0_1_220px]"
+                                                    options={replyCampaigns.map((campaign) => ({
+                                                        value: campaign.campaignId,
+                                                        label: campaign.campaignName || campaign.campaignId
+                                                    }))}
+                                                    onChange={setLeadReplyCampaignId}
+                                                />
+                                            )}
                                         </div>
                                         {leadDraftResult && (
                                             <div style={{
@@ -16780,10 +16772,8 @@ export default function ClientPage() {
                             <div style={{ borderTop: '1px solid var(--app-border)', paddingTop: '0.75rem', marginBottom: '0.75rem' }}>
                                 <p style={{
                                     margin: '0 0 0.6rem',
-                                    fontSize: '0.75rem',
+                                    fontSize: '0.8125rem',
                                     fontWeight: 600,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.06em',
                                     color: 'var(--app-text-ghost)'
                                 }}>Activity</p>
                 {(() => {
@@ -17309,10 +17299,8 @@ export default function ClientPage() {
                             <div style={{ marginBottom: '1.25rem' }}>
                                 <p style={{
                                     margin: '0 0 0.6rem',
-                                    fontSize: '0.75rem',
+                                    fontSize: '0.8125rem',
                                     fontWeight: 600,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.06em',
                                     color: 'var(--app-text-ghost)'
                                 }}>Lead Info</p>
                                 <div style={{
@@ -17356,10 +17344,8 @@ export default function ClientPage() {
                             <div style={{ marginBottom: '1.25rem' }}>
                                 <p style={{
                                     margin: '0 0 0.4rem',
-                                    fontSize: '0.75rem',
+                                    fontSize: '0.8125rem',
                                     fontWeight: 600,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.06em',
                                     color: 'var(--app-text-ghost)'
                                 }}>Lists</p>
                                 <div className="lead-pastel-chip-list">
@@ -17414,10 +17400,8 @@ export default function ClientPage() {
                                 <div style={{ marginBottom: '1.25rem' }}>
                                     <p style={{
                                         margin: '0 0 0.4rem',
-                                        fontSize: '0.75rem',
+                                        fontSize: '0.8125rem',
                                         fontWeight: 600,
-                                        textTransform: 'uppercase',
-                                        letterSpacing: '0.06em',
                                         color: 'var(--app-text-ghost)'
                                     }}>First Line</p>
                                     <p style={{
@@ -17433,10 +17417,8 @@ export default function ClientPage() {
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
                                     <p style={{
                                         margin: 0,
-                                        fontSize: '0.75rem',
+                                        fontSize: '0.8125rem',
                                         fontWeight: 600,
-                                        textTransform: 'uppercase',
-                                        letterSpacing: '0.06em',
                                         color: 'var(--app-text-ghost)'
                                     }}>
                                         Lead Insights
@@ -17597,10 +17579,8 @@ export default function ClientPage() {
                                                     <div style={{ borderTop: '1px solid var(--app-border)', paddingTop: '0.8rem' }}>
                                                         <p style={{
                                                             margin: '0 0 0.5rem',
-                                                            fontSize: '0.75rem',
+                                                            fontSize: '0.8125rem',
                                                             fontWeight: 600,
-                                                            textTransform: 'uppercase',
-                                                            letterSpacing: '0.06em',
                                                             color: 'var(--app-text-ghost)'
                                                         }}>
                                                             Attributes
