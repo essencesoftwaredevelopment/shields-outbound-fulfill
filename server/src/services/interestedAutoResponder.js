@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { isContactDoNotEmail } from './doNotEmail.js';
 import OpenAI from 'openai';
+import { splitUrlAndTrailingPunctuation } from './warmFollowUpGeneration/prompt.js';
 import { pool } from '../config/db.js';
 import {
     closeLeadsEnabled,
@@ -105,11 +106,47 @@ export const INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES = [
     'state_sync'
 ];
 
-export function isCampaignCurrentlyInterested({ interest_status: interestStatus, last_event_type: lastEventType } = {}) {
-    if (interestStatus !== 1) return false;
-    const normalizedLastEvent = String(lastEventType || '').trim().toLowerCase();
-    if (!normalizedLastEvent) return true;
-    return INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES.includes(normalizedLastEvent);
+/** last_event_type values written when a lead gets the client's warm follow-up label. */
+const WARM_LABEL_LAST_EVENT_TYPES = ['interest_status_set', 'warm follow up'];
+
+/** The client's own warm follow-up status. Our sends set it, so a lead at it is still in conversation. */
+export function isWarmFollowUpStatus(interestStatus, warmFollowUpValue) {
+    const status = asNullableInt(interestStatus);
+    return status !== null && status === asNullableInt(warmFollowUpValue);
+}
+
+/** Interested (1), or the client's configured warm follow-up status. */
+export function isInConversationStatus(interestStatus, warmFollowUpValue = null) {
+    return asNullableInt(interestStatus) === 1 || isWarmFollowUpStatus(interestStatus, warmFollowUpValue);
+}
+
+/**
+ * SQL twin of isInConversationStatus for an open draft. Always true or false.
+ * Expects aliases d (draft), cic (contact_instantly_campaigns) and cl (clients).
+ *
+ * A warm follow-up status set after the draft was created means someone already
+ * answered the lead, so that draft is no longer wanted.
+ */
+export function draftStillWantedSql(lastEventTypesParam) {
+    const warmTypes = WARM_LABEL_LAST_EVENT_TYPES.map((type) => `'${type}'`).join(', ');
+    return `(
+        (
+            COALESCE(cic.interest_status, -999) = 1
+            AND (
+                COALESCE(cic.last_event_type, '') = ''
+                OR LOWER(cic.last_event_type) = ANY(${lastEventTypesParam}::text[])
+            )
+        )
+        OR (
+            COALESCE(cic.interest_status = cl.warm_follow_up_interest_value, FALSE)
+            AND COALESCE(cic.timestamp_last_interest_change <= d.created_at, TRUE)
+            AND (
+                COALESCE(cic.last_event_type, '') = ''
+                OR LOWER(cic.last_event_type) = ANY(${lastEventTypesParam}::text[])
+                OR LOWER(cic.last_event_type) IN (${warmTypes}, LOWER(COALESCE(cl.warm_follow_up_interest_label, '')))
+            )
+        )
+    )`;
 }
 
 function isPopupFormGenerateRetryableError(error) {
@@ -612,24 +649,27 @@ function escapeHtml(value = '') {
         .replace(/'/g, '&#39;');
 }
 
-function linkifyEscapedText(escapedText) {
-    // escapedText has already been HTML-escaped, but URLs with & are escaped as &amp;
-    // We re-detect URLs in the original-ish form by reversing &amp; → & for URL matching
-    return escapedText.replace(/https?:\/\/[^\s<>"']+/g, (url) => {
-        const href = url.replace(/&amp;/g, '&');
-        return `<a href="${href}" style="color:#2563eb;">${url}</a>`;
-    });
+/** Escape plain text and link its URLs, leaving punctuation after a URL outside the link. */
+function linkifyText(text) {
+    const parts = [];
+    let lastIndex = 0;
+    for (const match of text.matchAll(/https?:\/\/[^\s<>"']+/g)) {
+        const { url } = splitUrlAndTrailingPunctuation(match[0]);
+        const href = escapeHtml(url);
+        parts.push(escapeHtml(text.slice(lastIndex, match.index)));
+        parts.push(`<a href="${href}" style="color:#2563eb;">${href}</a>`);
+        lastIndex = match.index + url.length;
+    }
+    parts.push(escapeHtml(text.slice(lastIndex)));
+    return parts.join('').replace(/\n/g, '<br>');
 }
 
-function plainTextToHtml(text = '') {
+export function plainTextToHtml(text = '') {
     const trimmed = String(text || '').trim();
     if (!trimmed) return '';
     const paragraphs = trimmed
         .split(/\n{2,}/)
-        .map((paragraph) => {
-            const escaped = escapeHtml(paragraph).replace(/\n/g, '<br>');
-            return `<p style="margin:0 0 1em 0;">${linkifyEscapedText(escaped)}</p>`;
-        })
+        .map((paragraph) => `<p style="margin:0 0 1em 0;">${linkifyText(paragraph)}</p>`)
         .join('\n');
     return `<!DOCTYPE html><html><body style="font-family:Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;">\n${paragraphs}\n</body></html>`;
 }
@@ -724,25 +764,20 @@ async function cancelSupersededOpenDrafts(db, contactId, campaignId) {
     return result.rows.map((row) => row.id);
 }
 
-/** Cancel open drafts when the lead's Instantly interest status is no longer "interested" (1). */
+/** Cancel open drafts once the lead is no longer interested or in a warm follow-up. */
 export async function cancelNonInterestedAutoResponderDrafts(db, contactId, campaignId) {
     const result = await db.query(
         `UPDATE interested_autoresponder_drafts d
          SET status = 'cancelled',
              updated_at = NOW()
-         FROM contact_instantly_campaigns cic
+         FROM contact_instantly_campaigns cic, clients cl
          WHERE d.contact_id = $1
            AND d.campaign_id = $2
            AND d.contact_id = cic.contact_id
            AND d.campaign_id = cic.campaign_id
            AND d.status = ANY($3::text[])
-           AND (
-               COALESCE(cic.interest_status, -999) <> 1
-               OR (
-                   COALESCE(cic.last_event_type, '') <> ''
-                   AND NOT (LOWER(cic.last_event_type) = ANY($4::text[]))
-               )
-           )
+           AND cl.id = d.client_id
+           AND NOT ${draftStillWantedSql('$4')}
          RETURNING d.id`,
         [contactId, campaignId, OPEN_DRAFT_STATUSES, INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES]
     );
@@ -755,18 +790,13 @@ export async function cancelStalePendingReviewDraftsForClient(db, clientId) {
         `UPDATE interested_autoresponder_drafts d
          SET status = 'cancelled',
              updated_at = NOW()
-         FROM contact_instantly_campaigns cic
+         FROM contact_instantly_campaigns cic, clients cl
          WHERE d.client_id = $1
            AND d.contact_id = cic.contact_id
            AND d.campaign_id = cic.campaign_id
            AND d.status IN ('pending_review', 'researching')
-           AND (
-               COALESCE(cic.interest_status, -999) <> 1
-               OR (
-                   COALESCE(cic.last_event_type, '') <> ''
-                   AND NOT (LOWER(cic.last_event_type) = ANY($2::text[]))
-               )
-           )
+           AND cl.id = d.client_id
+           AND NOT ${draftStillWantedSql('$2')}
          RETURNING d.id`,
         [clientId, INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES]
     );
@@ -1761,8 +1791,8 @@ function stripQuotedReplyThread(messageText = '') {
 }
 
 /** Whether a post-autoresponder inbound reply is positive/neutral enough to draft a response. */
-export function isEligiblePostAutoresponderReplyCategory(replyCategory, interestStatus) {
-    if (asNullableInt(interestStatus) !== 1) return false;
+export function isEligiblePostAutoresponderReplyCategory(replyCategory, interestStatus, warmFollowUpValue = null) {
+    if (!isInConversationStatus(interestStatus, warmFollowUpValue)) return false;
     const category = String(replyCategory || '').trim().toLowerCase();
     if (category === 'negative') return false;
     if (category === 'positive' || category === 'neutral') return true;
@@ -1840,10 +1870,45 @@ async function hasSentAutoresponderBeforeReplyEvent(db, contactId, campaignId, r
     return result.rows[0]?.has_prior_autoresponder === true;
 }
 
+/** Whether this reply was already handled, or a newer reply will be handled instead. */
+async function replyHandledElsewhere(db, contactId, campaignId, replyEventId) {
+    const result = await db.query(
+        `SELECT EXISTS (
+            SELECT 1
+            FROM interested_autoresponder_drafts d
+            WHERE d.contact_id = $1
+              AND d.campaign_id = $2
+              AND d.created_at >= reply.created_at
+         ) AS has_later_draft,
+         EXISTS (
+            SELECT 1
+            FROM contact_instantly_events newer
+            WHERE newer.contact_id = $1
+              AND newer.campaign_id = $2
+              AND newer.event_type = 'reply_received'
+              AND (newer.event_timestamp, newer.id) > (reply.event_timestamp, reply.id)
+         ) AS has_newer_reply
+         FROM contact_instantly_events reply
+         WHERE reply.id = $3`,
+        [contactId, campaignId, replyEventId]
+    );
+    const row = result.rows[0];
+    if (row?.has_later_draft) return 'draft_created_since_reply';
+    if (row?.has_newer_reply) return 'newer_reply_exists';
+    return null;
+}
+
 /**
  * After we've sent an interested autoresponder, create a new review draft when the lead
  * sends another positive/neutral follow-up that asks or engages substantively.
+ *
+ * Our own send moves the lead to the client's warm follow-up status. Instantly
+ * usually marks such a lead interested again within seconds of the reply, and that
+ * event drafts by itself. So the first call returns WAIT_FOR_INTEREST_UPDATE and the
+ * caller tries again later with afterInterestWait, to avoid drafting twice.
  */
+export const WAIT_FOR_INTEREST_UPDATE = 'wait_for_interest_update';
+
 export async function maybeCreatePostAutoresponderFollowUpDraft({
     agencyId,
     clientSlug,
@@ -1855,6 +1920,7 @@ export async function maybeCreatePostAutoresponderFollowUpDraft({
     replyEventId,
     interestStatus = null,
     replyCategory = null,
+    afterInterestWait = false,
     logger = () => {}
 }) {
     if (!campaignId || !contactId || !replyEventId) {
@@ -1879,24 +1945,32 @@ export async function maybeCreatePostAutoresponderFollowUpDraft({
         return { created: false, reason: 'no_prior_autoresponder' };
     }
 
-    let resolvedInterestStatus = asNullableInt(interestStatus);
-    if (resolvedInterestStatus === null) {
-        const campaignState = await pool.query(
-            `SELECT interest_status
-             FROM contact_instantly_campaigns
-             WHERE contact_id = $1 AND campaign_id = $2
-             LIMIT 1`,
-            [contactId, campaignId]
-        );
-        resolvedInterestStatus = asNullableInt(campaignState.rows[0]?.interest_status);
-    }
+    const stateResult = await pool.query(
+        `SELECT cl.warm_follow_up_interest_value,
+                (SELECT cic.interest_status
+                 FROM contact_instantly_campaigns cic
+                 WHERE cic.contact_id = $2 AND cic.campaign_id = $3
+                 LIMIT 1) AS interest_status
+         FROM clients cl
+         WHERE cl.id = $1`,
+        [clientId, contactId, campaignId]
+    );
+    const warmFollowUpValue = stateResult.rows[0]?.warm_follow_up_interest_value ?? null;
+    const resolvedInterestStatus = asNullableInt(interestStatus)
+        ?? asNullableInt(stateResult.rows[0]?.interest_status);
+
+    const logSkip = (reason) => logger(
+        `[interested-autoresponder] no draft for second reply: contact=${contactId}`
+        + ` campaign=${campaignId} replyEvent=${replyEventId} reason=${reason} status=${resolvedInterestStatus}`
+    );
 
     const replyEvent = await fetchSourceEventDetails(pool, replyEventId);
     const resolvedReplyCategory = asTrimmedText(replyCategory)
         || asTrimmedText(replyEvent?.reply_category)
         || 'other';
 
-    if (!isEligiblePostAutoresponderReplyCategory(resolvedReplyCategory, resolvedInterestStatus)) {
+    if (!isEligiblePostAutoresponderReplyCategory(resolvedReplyCategory, resolvedInterestStatus, warmFollowUpValue)) {
+        logSkip('ineligible_reply_category');
         return {
             created: false,
             reason: 'ineligible_reply_category',
@@ -1907,7 +1981,15 @@ export async function maybeCreatePostAutoresponderFollowUpDraft({
 
     const messageText = extractMessageTextFromEventRow(replyEvent);
     if (!leadReplyMessageAsksOrEngages(messageText)) {
+        logSkip('reply_not_engaged');
         return { created: false, reason: 'reply_not_engaged' };
+    }
+
+    if (afterInterestWait) {
+        const handled = await replyHandledElsewhere(pool, contactId, campaignId, replyEventId);
+        if (handled) return { created: false, reason: handled };
+    } else if (isWarmFollowUpStatus(resolvedInterestStatus, warmFollowUpValue)) {
+        return { created: false, reason: WAIT_FOR_INTEREST_UPDATE };
     }
 
     logger(
@@ -1993,6 +2075,43 @@ async function insertDraftRow(db, draft) {
     return result.rows[0] || null;
 }
 
+/**
+ * Whether the lead's latest reply already has its own draft: open, sent or dismissed.
+ * Instantly can mark a lead interested minutes after the reply we drafted for, and
+ * that must not replace the draft or answer the same message twice. Failed and
+ * blocked drafts don't count, so the event can still retry those. Marking a lead
+ * interested by hand in Shields is a deliberate request and always drafts.
+ */
+async function latestReplyAlreadyDrafted(db, contactId, campaignId, interestEventId) {
+    const result = await db.query(
+        `SELECT EXISTS (
+            SELECT 1
+            FROM interested_autoresponder_drafts d
+            WHERE d.source_event_id = latest_reply.id
+              AND (
+                  d.status IN ('pending_review', 'researching', 'sent')
+                  OR (d.status = 'cancelled' AND d.blocked_reason = 'dismissed')
+              )
+         ) AS latest_reply_drafted
+         FROM contact_instantly_events interest
+         JOIN LATERAL (
+            SELECT r.id
+            FROM contact_instantly_events r
+            WHERE r.contact_id = $1
+              AND r.campaign_id = $2
+              AND r.event_type = 'reply_received'
+              AND r.event_timestamp <= interest.event_timestamp
+            ORDER BY r.event_timestamp DESC, r.id DESC
+            LIMIT 1
+         ) latest_reply ON TRUE
+         WHERE interest.id = $3
+           AND interest.event_type = 'lead_interested'
+           AND COALESCE(interest.source, '') <> 'manual'`,
+        [contactId, campaignId, interestEventId]
+    );
+    return result.rows[0]?.latest_reply_drafted === true;
+}
+
 export async function createInterestedAutoResponderDraftFromEvent({
     agencyId,
     clientSlug,
@@ -2012,6 +2131,13 @@ export async function createInterestedAutoResponderDraftFromEvent({
     if (await isContactDoNotEmail(pool, contactId)) {
         logger(`[interested-autoresponder] no draft for contact=${contactId}: lead is do-not-email (won or blocked domain)`);
         return { created: false, reason: 'do_not_email' };
+    }
+    if (!isFollowUp && await latestReplyAlreadyDrafted(pool, contactId, campaignId, sourceEventId)) {
+        logger(
+            `[interested-autoresponder] no draft for contact=${contactId} campaign=${campaignId}`
+            + ` event=${sourceEventId}: latest reply already has one`
+        );
+        return { created: false, reason: 'latest_reply_already_drafted' };
     }
 
     const client = await pool.connect();

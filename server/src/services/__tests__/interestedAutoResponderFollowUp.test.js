@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    isCampaignCurrentlyInterested,
+    draftStillWantedSql,
+    plainTextToHtml,
     cancelNonInterestedAutoResponderDrafts,
     cancelStalePendingReviewDraftsForClient,
     isEligiblePostAutoresponderReplyCategory,
@@ -24,15 +25,6 @@ import {
     ESSENCE_STORE_PREVIEW_TOOL_NAME
 } from '../interestedAutoResponder.js';
 
-test('reply agent review event preserves interested drafts but not non-interested leads', () => {
-    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: 'reply_agent_needs_action' }), true);
-    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: ' REPLY_AGENT_NEEDS_ACTION ' }), true);
-    assert.equal(isCampaignCurrentlyInterested({ interest_status: -1, last_event_type: 'reply_agent_needs_action' }), false);
-    assert.equal(isCampaignCurrentlyInterested({ interest_status: 0, last_event_type: 'reply_agent_needs_action' }), false);
-    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: 'lead_not_interested' }), false);
-    assert.equal(isCampaignCurrentlyInterested({ interest_status: 1, last_event_type: 'lead_meeting_booked' }), false);
-});
-
 test('automatic draft cancellation queries preserve reply-agent review events', async () => {
     const calls = [];
     const db = { query: async (sql, params) => { calls.push({ sql, params }); return { rows: [] }; } };
@@ -40,7 +32,8 @@ test('automatic draft cancellation queries preserve reply-agent review events', 
     await cancelStalePendingReviewDraftsForClient(db, 789);
     assert.equal(calls.length, 2);
     for (const { sql, params } of calls) {
-        assert.match(sql, /COALESCE\(cic\.interest_status, -999\) <> 1/);
+        assert.match(sql, /AND cl\.id = d\.client_id/);
+        assert.ok(sql.includes(`NOT ${draftStillWantedSql(`$${params.length}`)}`));
         assert.ok(params.at(-1).includes('reply_agent_needs_action'));
         assert.ok(!params.at(-1).includes('lead_not_interested'));
     }
@@ -56,6 +49,29 @@ test('isEligiblePostAutoresponderReplyCategory rejects negative or non-intereste
     assert.equal(isEligiblePostAutoresponderReplyCategory('negative', 1), false);
     assert.equal(isEligiblePostAutoresponderReplyCategory('positive', -1), false);
     assert.equal(isEligiblePostAutoresponderReplyCategory('positive', null), false);
+});
+
+test('isEligiblePostAutoresponderReplyCategory accepts only the client\'s own warm follow-up status', () => {
+    assert.equal(isEligiblePostAutoresponderReplyCategory('other', 51, 51), true);
+    assert.equal(isEligiblePostAutoresponderReplyCategory('other', 51, '51'), true);
+    assert.equal(isEligiblePostAutoresponderReplyCategory('negative', 51, 51), false);
+    assert.equal(isEligiblePostAutoresponderReplyCategory('other', 51, null), false);
+    assert.equal(isEligiblePostAutoresponderReplyCategory('other', 51, 60), false);
+    assert.equal(isEligiblePostAutoresponderReplyCategory('other', null, null), false);
+    for (const status of [-2, -1, 0, 2, 3, 4, null]) {
+        assert.equal(isEligiblePostAutoresponderReplyCategory('other', status, 51), false, String(status));
+    }
+});
+
+test('plainTextToHtml leaves punctuation after a URL outside the link', () => {
+    const link = (url) => `<a href="${url}" style="color:#2563eb;">${url}</a>`;
+    assert.ok(plainTextToHtml('See https://example.com, and more').includes(`See ${link('https://example.com')}, and more`));
+    for (const mark of ['.', ')', '?', '!']) {
+        assert.ok(plainTextToHtml(`See https://example.com/a${mark}`).includes(`${link('https://example.com/a')}${mark}</p>`), mark);
+    }
+    assert.ok(plainTextToHtml('https://example.com/?a=1&b=2').includes(link('https://example.com/?a=1&amp;b=2')));
+    assert.ok(plainTextToHtml('"https://example.com"').includes(`&quot;${link('https://example.com')}&quot;`));
+    assert.ok(plainTextToHtml('a <b>\nhttps://example.com').includes(`a &lt;b&gt;<br>${link('https://example.com')}`));
 });
 
 test('leadReplyMessageAsksOrEngages detects questions and substantive follow-ups', () => {

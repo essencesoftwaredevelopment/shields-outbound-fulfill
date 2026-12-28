@@ -22,6 +22,7 @@ import {
     applyActiveFungiStoryUrlToTemplateVars,
     FAILED_DRAFT_STATUSES,
     INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES,
+    draftStillWantedSql,
     replyAgentOptions,
     resolveReplyPreviewBehavior,
     withAuditUrlVars
@@ -567,13 +568,10 @@ router.get('/clients/:clientId/interested-autoresponder/drafts/pending-review', 
                  ON cic.contact_id = d.contact_id
                  AND cic.campaign_id = d.campaign_id
                  AND cic.active = TRUE
+             INNER JOIN clients cl ON cl.id = d.client_id
              WHERE d.client_id = $1
                AND d.status IN ('pending_review', 'researching')
-               AND cic.interest_status = 1
-               AND (
-                   COALESCE(cic.last_event_type, '') = ''
-                   OR LOWER(cic.last_event_type) = ANY($2::text[])
-               )
+               AND ${draftStillWantedSql('$2')}
              ORDER BY d.created_at DESC
              LIMIT 50`,
             [clientRow.id, INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES]
@@ -594,14 +592,11 @@ router.get('/clients/:clientId/interested-autoresponder/drafts/pending-review', 
                  ON cic.contact_id = d.contact_id
                  AND cic.campaign_id = d.campaign_id
                  AND cic.active = TRUE
+             INNER JOIN clients cl ON cl.id = d.client_id
              WHERE d.client_id = $1
                AND d.status = ANY($3::text[])
                AND d.created_at > NOW() - INTERVAL '14 days'
-               AND cic.interest_status = 1
-               AND (
-                   COALESCE(cic.last_event_type, '') = ''
-                   OR LOWER(cic.last_event_type) = ANY($2::text[])
-               )
+               AND ${draftStillWantedSql('$2')}
                AND NOT EXISTS (
                    SELECT 1
                    FROM interested_autoresponder_drafts later

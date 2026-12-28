@@ -197,7 +197,7 @@ function unwrapSplitFollowUpUrls(text) {
     return out;
 }
 
-function splitUrlAndTrailingPunctuation(raw) {
+export function splitUrlAndTrailingPunctuation(raw) {
     const match = String(raw || '').match(/^(.*?)([.,);!?'"]*)$/);
     return {
         url: match?.[1] || String(raw || ''),

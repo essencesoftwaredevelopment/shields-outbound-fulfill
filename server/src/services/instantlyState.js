@@ -4,7 +4,8 @@ import { getOrCreateClient, getClientRowBySlug, listClientsWithInstantlyKey } fr
 import {
     cancelNonInterestedAutoResponderDrafts,
     createInterestedAutoResponderDraftFromEvent,
-    maybeCreatePostAutoresponderFollowUpDraft
+    maybeCreatePostAutoresponderFollowUpDraft,
+    WAIT_FOR_INTEREST_UPDATE
 } from './interestedAutoResponder.js';
 
 const INSTANTLY_API_BASE_URL = 'https://api.instantly.ai';
@@ -17,6 +18,8 @@ const INSTANTLY_SYNC_PROGRESS_BATCH_SIZE = Math.max(parseInt(process.env.INSTANT
 const INSTANTLY_REPLY_INTEREST_RECONCILE_ENABLED = false;
 const INSTANTLY_REPLY_INTEREST_RECONCILE_DELAY_MS = 10_000;
 const INSTANTLY_REPLY_INTEREST_RECONCILE_WINDOW_MS = 10_000;
+/** Long enough for Instantly to mark a warm lead interested again, which drafts by itself. */
+const WARM_REPLY_DRAFT_DELAY_MS = 60_000;
 const INSTANTLY_INTEREST_STATUS_WEBHOOK_EVENT_TYPES = [
     'lead_interested',
     'lead_meeting_booked',
@@ -2648,6 +2651,23 @@ function replyInterestReconcileTimerKey(clientId, contactId, campaignId) {
     return `${clientId}::${contactId}::${campaignId}`;
 }
 
+/** Draft for a warm lead's reply unless something else has by then. Re-reads the lead's status. */
+function scheduleWarmReplyDraft(draftRequest) {
+    const { contactId, campaignId, replyEventId, logger } = draftRequest;
+    const timer = setTimeout(() => {
+        maybeCreatePostAutoresponderFollowUpDraft({ ...draftRequest, afterInterestWait: true })
+            .then((result) => logger(
+                `[warm-reply-draft] contact=${contactId} campaign=${campaignId} replyEvent=${replyEventId}`
+                + ` created=${result?.created === true} reason=${result?.reason || 'none'}`
+            ))
+            .catch((error) => logger(
+                `[warm-reply-draft] failed contact=${contactId} campaign=${campaignId}`
+                + ` replyEvent=${replyEventId}: ${error.message}`
+            ));
+    }, WARM_REPLY_DRAFT_DELAY_MS);
+    timer.unref?.();
+}
+
 function scheduleReplyInterestStatusReconcile({
     agencyId,
     clientSlug,
@@ -3155,7 +3175,7 @@ export async function processInstantlyWebhookEvent({ agencyId, clientSlug, secre
             );
 
             try {
-                await maybeCreatePostAutoresponderFollowUpDraft({
+                const draftRequest = {
                     agencyId,
                     clientSlug,
                     clientId: clientState.id,
@@ -3164,9 +3184,13 @@ export async function processInstantlyWebhookEvent({ agencyId, clientSlug, secre
                     instantlyLeadId: asNullableText(event?.lead_id || event?.instantly_lead_id),
                     leadEmail: normalizedEmail,
                     replyEventId: insertedEventId,
-                    replyCategory: eventPatch.lastReplyCategory,
                     logger
+                };
+                const draftResult = await maybeCreatePostAutoresponderFollowUpDraft({
+                    ...draftRequest,
+                    replyCategory: eventPatch.lastReplyCategory
                 });
+                if (draftResult?.reason === WAIT_FOR_INTEREST_UPDATE) scheduleWarmReplyDraft(draftRequest);
             } catch (draftError) {
                 logger(`Post-autoresponder follow-up draft creation failed: ${draftError.message}`);
             }
