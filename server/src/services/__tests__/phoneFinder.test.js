@@ -75,7 +75,10 @@ function fakeDb(row) {
             }
             if (/SET phone_search_id = \$2/.test(sql)) {
                 Object.assign(state, { phone_search_id: params[1], phone_search_input: params[2], phone_credits_used: params[3] });
+            } else if (/phone_source = 'reply'/.test(sql)) {
+                Object.assign(state, { phone: params[1], phone_country: null, phone_source: 'reply', phone_status: 'found' });
             } else if (/phone_status = 'found'/.test(sql)) {
+                if (state.phone_source === 'reply') return { rows: [], rowCount: 0 };
                 Object.assign(state, { phone: params[1], phone_country: params[2], phone_source: 'enrow', phone_status: 'found' });
             } else if (/phone_status = 'not_found'/.test(sql)) {
                 state.phone_status = 'not_found';
@@ -143,6 +146,30 @@ describe('findPhoneForContact', () => {
         assert.equal(db.state.phone, '+15705551234');
         assert.equal(db.state.phone_search_id, 'srch-1');
         assert.equal(db.state.phone_search_input, 'linkedin');
+    });
+
+    it("uses the number in the lead's reply instead of paying, even over an Enrow number", async () => {
+        const db = fakeDb({ ...baseContact, phone: '+34600000000', phone_country: 'ES', phone_source: 'enrow', phone_status: 'found' });
+        const { deps: d, submits } = deps();
+        const res = await findPhoneForContact({
+            agencyId: 'a', contactId: 7, replyText: 'Sounds good\n\nJane\n(801) 555-0188', db, logger: quiet, deps: d
+        });
+        assert.deepEqual(res, { status: 'found', number: '+18015550188', country: null });
+        assert.equal(db.state.phone, '+18015550188');
+        assert.equal(submits.length, 0);
+    });
+
+    it('never lets a running Enrow search replace the number from a reply', async () => {
+        const db = fakeDb(baseContact);
+        const { deps: d } = deps({
+            getEnrowPhone: async () => {
+                Object.assign(db.state, { phone: '+18015550188', phone_source: 'reply', phone_status: 'found' });
+                return { qualification: 'found', number: '+34600000000', country: 'ES' };
+            }
+        });
+        const res = await findPhoneForContact({ agencyId: 'a', contactId: 7, db, logger: quiet, deps: d });
+        assert.equal(res.status, 'skipped');
+        assert.equal(db.state.phone, '+18015550188');
     });
 
     it('does not search when the LinkedIn match is weak', async () => {

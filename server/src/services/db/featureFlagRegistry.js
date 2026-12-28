@@ -138,7 +138,7 @@ export const FEATURE_FLAGS = [
         type: 'boolean',
         default: false,
         label: 'Enrow phone lookup on positive replies',
-        description: 'When a lead replies interested, look up the lead\'s mobile number with Enrow and show it in the ntfy alert and on the review page. Searches only when we find a confident LinkedIn profile for the lead (no name + domain guesses). Enrow charges 40 credits per search at launch, found or not; each contact is searched once. Needs an Enrow key in the API Vault and phone search on the Enrow plan.'
+        description: 'When a lead replies interested, look up the lead\'s mobile number with Enrow and show it in the ntfy alert and on the review page. A number in the lead\'s own reply is used first, with no search. Otherwise searches only when we find a confident LinkedIn profile for the lead (no name + domain guesses). Enrow charges 40 credits per search at launch, found or not; each contact is searched once. Needs an Enrow key in the API Vault and phone search on the Enrow plan.'
     },
     {
         key: 'enrowClients',

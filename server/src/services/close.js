@@ -217,20 +217,22 @@ export async function createCloseContact(apiKey, leadId, contact) {
 }
 
 /**
- * Append a phone to a Close contact, keeping whatever numbers it already has
+ * Add a phone to a Close contact (`first` puts it at the top of the list), keeping whatever numbers it already has
  * (PUT replaces the whole list). No-op when the number is already there.
  *
  * @returns {Promise<boolean>} whether a write happened
  */
-export async function addPhoneToCloseContact(apiKey, contactId, phone) {
+export async function addPhoneToCloseContact(apiKey, contactId, phone, { first = false } = {}) {
     const number = String(phone || '').trim();
     if (!number) return false;
     const current = await closeRequest('GET', `/contact/${encodeURIComponent(contactId)}/?_fields=id,phones`, apiKey);
     const phones = Array.isArray(current?.phones) ? current.phones : [];
     const digits = (v) => String(v || '').replace(/\D/g, '');
     if (phones.some((p) => digits(p.phone) && digits(p.phone).endsWith(digits(number).slice(-9)))) return false;
+    const kept = phones.map((p) => ({ phone: p.phone, type: p.type || 'office' }));
+    const added = { phone: number, type: 'mobile' };
     await closeRequest('PUT', `/contact/${encodeURIComponent(contactId)}/`, apiKey, {
-        phones: [...phones.map((p) => ({ phone: p.phone, type: p.type || 'office' })), { phone: number, type: 'mobile' }]
+        phones: first ? [added, ...kept] : [...kept, added]
     });
     return true;
 }
