@@ -161,7 +161,7 @@ export async function syncCloseLeadForContact({
             const url = closeLeadUrl(contact.close_lead_id);
             if (phone && phone !== contact.close_phone && contact.close_contact_id) {
                 try {
-                    await d.addPhoneToCloseContact(apiKey, contact.close_contact_id, phone);
+                    await d.addPhoneToCloseContact(apiKey, contact.close_contact_id, phone, { first: contact.phone_source === 'reply' });
                     await db.query(
                         `UPDATE contacts SET close_phone = $2, close_checked_at = NOW(), updated_at = NOW() WHERE id = $1`,
                         [contactId, phone]
@@ -180,6 +180,7 @@ export async function syncCloseLeadForContact({
 
         try {
             const payload = buildCloseLeadPayload(contact, { campaignName });
+            payload.contact.phoneFirst = contact.phone_source === 'reply';
             const result = await linkOrCreate(d, apiKey, payload, closeLeadStatusLabel(settings), log);
             await createNoteQuietly(d, apiKey, result.leadId, replyNote({ campaignName, replyText }), log);
             await db.query(
@@ -244,7 +245,7 @@ async function linkOrCreate(d, apiKey, payload, statusLabel, log) {
         (c.emails || []).some((e) => String(e.email || '').trim().toLowerCase() === email)
     );
     if (match) {
-        if (payload.contact.phone) await d.addPhoneToCloseContact(apiKey, match.id, payload.contact.phone);
+        if (payload.contact.phone) await d.addPhoneToCloseContact(apiKey, match.id, payload.contact.phone, { first: payload.contact.phoneFirst });
         return { status: 'linked', leadId: existingId, contactId: String(match.id), phoneWritten: !!payload.contact.phone };
     }
     const contactId = await d.createCloseContact(apiKey, existingId, payload.contact);
@@ -261,7 +262,7 @@ async function createNoteQuietly(d, apiKey, leadId, note, log) {
 
 async function loadContact(db, agencyId, contactId) {
     const result = await db.query(
-        `SELECT c.id, c.full_name, c.email, c.role_type, c.phone,
+        `SELECT c.id, c.full_name, c.email, c.role_type, c.phone, c.phone_source,
                 c.close_lead_id, c.close_contact_id, c.close_phone,
                 co.domain_normalized AS company_domain,
                 ci.attributes

@@ -2199,7 +2199,7 @@ export async function createInterestedAutoResponderDraftFromEvent({
         // Founder phone (Enrow), in parallel with generation, then the Close lead
         // with whatever number it found. Neither rejects; both are stored on the
         // contact whether or not they beat the ntfy below.
-        const phoneLookup = findPhoneForContact({ agencyId, contactId, clientId, logger });
+        const phoneLookup = findPhoneForContact({ agencyId, contactId, clientId, replyText: previousLeadMessage, logger });
         const closeSync = phoneLookup.then(() => syncCloseLeadForContact({
             agencyId,
             contactId,

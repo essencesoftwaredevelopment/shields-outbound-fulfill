@@ -115,7 +115,7 @@ describe('syncCloseLeadForContact', () => {
         const result = await syncCloseLeadForContact({ agencyId: 'a1', contactId: 7, db, logger: quiet, deps: close.deps });
         assert.equal(result.status, 'linked');
         assert.equal(result.leadId, 'lead_old');
-        assert.deepEqual(close.calls.find((c) => c[0] === 'addPhone'), ['addPhone', 'cont_old', '+15705551234']);
+        assert.deepEqual(close.calls.find((c) => c[0] === 'addPhone'), ['addPhone', 'cont_old', '+15705551234', { first: false }]);
         assert.equal(close.calls.some((c) => c[0] === 'createLead' || c[0] === 'status'), false);
         assert.deepEqual(db.updates.at(-1).params.slice(1, 3), ['lead_old', 'cont_old']);
     });
@@ -125,7 +125,7 @@ describe('syncCloseLeadForContact', () => {
         const close = fakeClose();
         const result = await syncCloseLeadForContact({ agencyId: 'a1', contactId: 7, db, logger: quiet, deps: close.deps });
         assert.deepEqual(result, { status: 'exists', leadId: 'lead_1', url: closeLeadUrl('lead_1') });
-        assert.deepEqual(close.calls, [['addPhone', 'cont_1', '+15705551234']]);
+        assert.deepEqual(close.calls, [['addPhone', 'cont_1', '+15705551234', { first: false }]]);
 
         const same = fakeDb({ ...CONTACT, close_lead_id: 'lead_1', close_contact_id: 'cont_1', close_phone: '+15705551234' });
         const idle = fakeClose();

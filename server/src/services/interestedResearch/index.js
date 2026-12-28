@@ -163,7 +163,8 @@ export async function runPhoneLookup({ draftId, agencyId }) {
     const result = await findPhoneForContact({
         agencyId,
         contactId: draft.contact_id,
-        clientId: draft.client_id
+        clientId: draft.client_id,
+        replyText: draft.previous_lead_message
     });
     const close = await syncCloseLeadForContact({
         agencyId,

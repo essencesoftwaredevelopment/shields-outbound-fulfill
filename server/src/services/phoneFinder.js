@@ -9,10 +9,13 @@
  *   timeout / pending  → the next reply re-polls phone_search_id (GETs are free)
  *   error              → nothing was billed (submit failed); retried next reply
  *
- * Input: the founder's LinkedIn URL (via the Serper + OpenAI `searchLead`) when
- * it's a confident match, otherwise first + last name + company domain. A wrong
- * LinkedIn means paying for someone else's number, so a low-confidence match
- * falls back to the name.
+ * A number the lead typed in their own reply always wins: it is free, it is
+ * theirs, and it replaces whatever Enrow found before (phone_source 'reply').
+ *
+ * Input: the lead's own LinkedIn profile (Serper + OpenAI, linkedinPersonSearch)
+ * when it's a confident match. No confident profile means no search: name +
+ * domain searches found a number 15% of the time (4/26) against 91% for
+ * LinkedIn (71/78), so they cost ~6x as much per number found.
  *
  * Never throws: every failure is returned as a status so callers can treat the
  * phone as best-effort context for the reply, never a blocker.
@@ -20,8 +23,10 @@
 import { pool } from '../config/db.js';
 import { getAgencySettings, apiKeysFromSettings, enrowPhoneLookupEnabled } from './db/agencySettings.js';
 import { submitEnrowPhoneFind, getEnrowPhone } from './enrow.js';
-import { searchLead } from './leadWebhook.js';
+import { findPersonLinkedin } from './linkedinPersonSearch.js';
+import { founderExtractModelFromFeatures } from './aiModels.js';
 import { refreshProviderCreditsAfterBatch } from './providerCredits.js';
+import { phoneFromReply } from '../utils/replyPhone.js';
 
 const POLL_INTERVAL_MS = 3_000;
 /** Default overall budget; the workflow step must finish well inside maxDuration. */
@@ -54,20 +59,6 @@ export function decidePhoneAction(contact, now = Date.now()) {
         if (now - checkedAt < STALE_CLAIM_MS) return 'skip';
     }
     return 'search';
-}
-
-/**
- * @param {string | null | undefined} fullName
- * @returns {{ firstName: string, lastName: string } | null}
- */
-export function splitFullName(fullName) {
-    const parts = String(fullName || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .split(' ')
-        .filter(Boolean);
-    if (parts.length < 2) return null;
-    return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
 }
 
 /**
@@ -112,7 +103,7 @@ function withTimeout(promise, ms, fallback) {
 const defaultDeps = {
     submitEnrowPhoneFind,
     getEnrowPhone,
-    searchLead,
+    findPersonLinkedin,
     getAgencySettings,
     refreshCredits: refreshProviderCreditsAfterBatch,
     sleep,
@@ -126,6 +117,8 @@ const defaultDeps = {
  *   agencyId: string,
  *   contactId: number | string,
  *   clientId?: number | string | null,
+ *   linkedinUrl?: string | null,
+ *   replyText?: string | null,
  *   timeoutMs?: number,
  *   db?: { query: Function },
  *   logger?: (msg: string) => void,
@@ -137,6 +130,8 @@ export async function findPhoneForContact({
     agencyId,
     contactId,
     clientId = null,
+    linkedinUrl = null,
+    replyText = null,
     timeoutMs = PHONE_LOOKUP_TIMEOUT_MS,
     db = pool,
     logger = (msg) => console.log(msg),
@@ -152,6 +147,13 @@ export async function findPhoneForContact({
 
         const contact = await loadContact(db, agencyId, contactId);
         if (!contact) return { status: 'skipped', reason: 'contact_not_found' };
+
+        const ownNumber = phoneFromReply(replyText);
+        if (ownNumber) {
+            await saveReplyPhone(db, contactId, ownNumber);
+            log(`using ${ownNumber} from the lead's reply`);
+            return { status: 'found', number: ownNumber, country: null };
+        }
 
         const apiKey = String(settings.enrow_key || '').trim();
         const action = decidePhoneAction(contact, d.now());
@@ -170,16 +172,19 @@ export async function findPhoneForContact({
             return { status: 'skipped', reason: 'claimed_elsewhere' };
         }
 
-        const input = await buildSearchInput(d, settings, contact, deadline, log);
-        if (!input) {
-            await markError(db, contactId, 'no_search_input');
-            log('no LinkedIn match and no first + last name + domain — skipped');
-            return { status: 'error', reason: 'no_search_input' };
+        // A caller that already found the profile (backfill script) skips the search.
+        const profileUrl = normalizeLinkedinProfileUrl(linkedinUrl)
+            || await findLinkedinUrl(d, settings, contact, deadline, log);
+        if (!profileUrl) {
+            await markError(db, contactId, 'no_linkedin');
+            log('no confident LinkedIn profile — not searched');
+            return { status: 'error', reason: 'no_linkedin' };
         }
 
         let submitted;
         try {
-            submitted = await submitWithFallback(d, apiKey, input, contact, contactId, log);
+            const res = await d.submitEnrowPhoneFind(apiKey, { linkedinUrl: profileUrl, custom: `contact:${contactId}` });
+            submitted = { ...res, input: 'linkedin' };
         } catch (err) {
             const reason = err?.code || err?.message || 'submit_failed';
             await markError(db, contactId, String(reason).slice(0, 500));
@@ -246,6 +251,17 @@ async function claimSearch(db, agencyId, contactId) {
     return result.rowCount > 0;
 }
 
+async function saveReplyPhone(db, contactId, number) {
+    await db.query(
+        `UPDATE contacts
+         SET phone = $2, phone_country = NULL, phone_source = 'reply',
+             phone_status = 'found', phone_error = NULL,
+             phone_checked_at = NOW(), updated_at = NOW()
+         WHERE id = $1`,
+        [contactId, number]
+    );
+}
+
 async function markError(db, contactId, reason) {
     await db.query(
         `UPDATE contacts
@@ -255,56 +271,30 @@ async function markError(db, contactId, reason) {
     );
 }
 
-async function buildSearchInput(d, settings, contact, deadline, log) {
-    const domain = String(contact.company_domain || '').trim().toLowerCase()
-        || String(contact.email || '').split('@')[1]?.trim().toLowerCase()
-        || '';
-    const name = splitFullName(contact.full_name);
-    const byName = name && domain ? { ...name, companyDomain: domain } : null;
-
+async function findLinkedinUrl(d, settings, contact, deadline, log) {
     const keys = apiKeysFromSettings(settings);
-    const email = String(contact.email || '');
-    if (keys.serper && email.includes('@')) {
-        const budget = Math.min(LINKEDIN_SEARCH_TIMEOUT_MS, Math.max(deadline - d.now() - 15_000, 0));
-        const match = budget > 0
-            ? await withTimeout(
-                d.searchLead({
-                    name: contact.full_name || '',
-                    email,
-                    serperKey: keys.serper,
-                    openaiKey: keys.openai,
-                    openaiModel: settings.openai_founder_model || undefined
-                }).catch((err) => {
-                    log(`LinkedIn search failed: ${err?.message || err}`);
-                    return null;
-                }),
-                budget,
-                null
-            )
-            : null;
-        const linkedinUrl = normalizeLinkedinProfileUrl(match?.url);
-        if (linkedinUrl && (match?.confidence || 0) >= LINKEDIN_MIN_CONFIDENCE) {
-            return { linkedinUrl, byName };
-        }
-        if (match?.url) log(`LinkedIn match below confidence (${match.confidence}) — using name`);
-    }
-    return byName ? { linkedinUrl: null, byName } : null;
-}
-
-async function submitWithFallback(d, apiKey, input, contact, contactId, log) {
-    const custom = `contact:${contactId}`;
-    if (input.linkedinUrl) {
-        try {
-            const res = await d.submitEnrowPhoneFind(apiKey, { linkedinUrl: input.linkedinUrl, custom });
-            return { ...res, input: 'linkedin' };
-        } catch (err) {
-            // 400 = Enrow rejected the URL (nothing billed); the name may still work.
-            if (err?.status !== 400 || !input.byName) throw err;
-            log(`Enrow rejected LinkedIn URL (${err.message}) — retrying by name`);
-        }
-    }
-    const res = await d.submitEnrowPhoneFind(apiKey, { ...input.byName, custom });
-    return { ...res, input: 'name' };
+    const budget = Math.min(LINKEDIN_SEARCH_TIMEOUT_MS, Math.max(deadline - d.now() - 15_000, 0));
+    if (!keys.serper || !keys.openai || budget <= 0) return null;
+    const match = await withTimeout(
+        d.findPersonLinkedin({
+            fullName: contact.full_name,
+            email: contact.email,
+            companyDomain: contact.company_domain,
+            serperKey: keys.serper,
+            openaiKey: keys.openai,
+            model: founderExtractModelFromFeatures(settings?.features),
+            logger: log
+        }).catch((err) => {
+            log(`LinkedIn search failed: ${err?.message || err}`);
+            return null;
+        }),
+        budget,
+        null
+    );
+    const url = normalizeLinkedinProfileUrl(match?.url);
+    if (url && (match?.confidence || 0) >= LINKEDIN_MIN_CONFIDENCE) return url;
+    if (match?.url) log(`LinkedIn match below confidence (${match.confidence}) — not searched`);
+    return null;
 }
 
 async function pollAndStore(db, d, { apiKey, contactId, searchId, deadline, log }) {
@@ -317,14 +307,16 @@ async function pollAndStore(db, d, { apiKey, contactId, searchId, deadline, log 
             log(`Enrow poll error for ${searchId}: ${err?.message || err}`);
         }
         if (result && result.qualification === 'found') {
-            await db.query(
+            // The lead may have replied with their own number while this ran.
+            const saved = await db.query(
                 `UPDATE contacts
                  SET phone = $2, phone_country = $3, phone_source = 'enrow',
                      phone_status = 'found', phone_error = NULL,
                      phone_checked_at = NOW(), updated_at = NOW()
-                 WHERE id = $1`,
+                 WHERE id = $1 AND phone_source IS DISTINCT FROM 'reply'`,
                 [contactId, result.number, result.country]
             );
+            if (!saved.rowCount) return { status: 'skipped', reason: 'reply_number_saved' };
             log(`found ${result.number} (${result.country || '??'})`);
             return { status: 'found', number: result.number, country: result.country };
         }
@@ -332,7 +324,7 @@ async function pollAndStore(db, d, { apiKey, contactId, searchId, deadline, log 
             await db.query(
                 `UPDATE contacts
                  SET phone_status = 'not_found', phone_checked_at = NOW(), updated_at = NOW()
-                 WHERE id = $1`,
+                 WHERE id = $1 AND phone_source IS DISTINCT FROM 'reply'`,
                 [contactId]
             );
             log('Enrow found no number');
