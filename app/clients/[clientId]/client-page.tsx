@@ -2422,7 +2422,10 @@ export default function ClientPage() {
 
     /** Realtime can deliver out-of-order rows; keep furthest lifecycle + highest progress. */
     const mergeJobState = useCallback(
-        (prev: PipelineJob | null, incoming: Partial<PipelineJob> & { id: string }): PipelineJob => {
+        (current: PipelineJob | null, incoming: Partial<PipelineJob> & { id: string }): PipelineJob => {
+            // Never merge onto another job: a running job opened over a completed
+            // one would keep "completed" (the furthest status wins below).
+            const prev = current?.id === incoming.id ? current : null;
             const stages = normalizeStages(incoming.stages ?? prev?.stages);
             if (prev?.stages) {
                 for (const key of ALL_PIPELINE_STAGE_KEYS) {
@@ -5166,7 +5169,7 @@ export default function ClientPage() {
                         // Lifecycle/flags from the API snapshot; stage counters come from
                         // get_job_stage_counts. Merging jobs.stages JSONB here re-fights the
                         // RPC hydrate and can flip the email hit-rate card after first paint.
-                        stages: (prev?.stages ?? mapped.stages) as PipelineJob["stages"],
+                        stages: ((prev?.id === mapped.id ? prev.stages : null) ?? mapped.stages) as PipelineJob["stages"],
                     })
                 );
             }
