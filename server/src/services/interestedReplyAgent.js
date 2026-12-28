@@ -122,12 +122,12 @@ export function buildReplyAgentTools({
         ));
         tools.push(functionTool(
             SKIP_TOUCH_TOOL_NAME,
-            'Send nothing now. Use it when you have nothing worth their time today. It still uses up one of the touches in this sequence.',
+            'Send nothing on this touch. Use it only when a person should answer a new request of theirs, they are out of office until a date they gave, or they asked to be contacted later. Silence after our last email is not a reason to skip. Skipping still uses up one touch.',
             { reason: { type: 'string', description: 'Why this touch should not go out.' } }
         ));
         tools.push(functionTool(
             END_SEQUENCE_TOOL_NAME,
-            'Stop following up with this lead for good: they said no, asked to stop, are the wrong person, or more email would only annoy them.',
+            'Stop following up with this lead for good. Use it only when they said no, asked to stop, unsubscribed, bounced, are the wrong person, or a meeting is already booked. Do not end because they have been quiet or another email would repeat the ask.',
             { reason: { type: 'string', description: 'Why the sequence should end.' } }
         ));
         return tools;
