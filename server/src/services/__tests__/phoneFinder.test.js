@@ -3,8 +3,7 @@ import assert from 'node:assert/strict';
 import {
     decidePhoneAction,
     findPhoneForContact,
-    normalizeLinkedinProfileUrl,
-    splitFullName
+    normalizeLinkedinProfileUrl
 } from '../phoneFinder.js';
 
 describe('decidePhoneAction', () => {
@@ -31,14 +30,6 @@ describe('decidePhoneAction', () => {
     it('searches when never tried or the last submit errored', () => {
         assert.equal(decidePhoneAction({}, now), 'search');
         assert.equal(decidePhoneAction({ phone_status: 'error' }, now), 'search');
-    });
-});
-
-describe('splitFullName', () => {
-    it('needs a first and last name', () => {
-        assert.deepEqual(splitFullName('  Jane   van der Berg '), { firstName: 'Jane', lastName: 'van der Berg' });
-        assert.equal(splitFullName('Jane'), null);
-        assert.equal(splitFullName(null), null);
     });
 });
 
@@ -116,7 +107,7 @@ function deps(overrides = {}) {
         submits,
         deps: {
             getAgencySettings: async () => enabledSettings,
-            searchLead: async () => ({ url: 'https://uk.linkedin.com/in/jane-doe', confidence: 0.9 }),
+            findPersonLinkedin: async () => ({ url: 'https://uk.linkedin.com/in/jane-doe', confidence: 0.9 }),
             submitEnrowPhoneFind: async (key, search) => {
                 submits.push(search);
                 return { id: 'srch-1', creditsUsed: 50 };
@@ -154,30 +145,46 @@ describe('findPhoneForContact', () => {
         assert.equal(db.state.phone_search_input, 'linkedin');
     });
 
-    it('falls back to name + domain when the LinkedIn match is weak', async () => {
+    it('does not search when the LinkedIn match is weak', async () => {
         const db = fakeDb(baseContact);
         const { deps: d, submits } = deps({
-            searchLead: async () => ({ url: 'https://www.linkedin.com/in/someone-else', confidence: 0.3 })
+            findPersonLinkedin: async () => ({ url: 'https://www.linkedin.com/in/someone-else', confidence: 0.3 })
         });
-        await findPhoneForContact({ agencyId: 'a', contactId: 7, db, logger: quiet, deps: d });
-        assert.deepEqual(submits, [{ firstName: 'Jane', lastName: 'Doe', companyDomain: 'acme.com', custom: 'contact:7' }]);
-        assert.equal(db.state.phone_search_input, 'name');
+        const res = await findPhoneForContact({ agencyId: 'a', contactId: 7, db, logger: quiet, deps: d });
+        assert.deepEqual(res, { status: 'error', reason: 'no_linkedin' });
+        assert.equal(submits.length, 0);
+        assert.equal(db.state.phone_status, 'error');
     });
 
-    it('retries by name when Enrow rejects the LinkedIn URL', async () => {
+    it('uses a LinkedIn URL the caller already found without searching again', async () => {
         const db = fakeDb(baseContact);
-        const submits = [];
-        const { deps: d } = deps({
+        let searched = false;
+        const { deps: d, submits } = deps({
+            findPersonLinkedin: async () => {
+                searched = true;
+                return { url: null, confidence: 0 };
+            }
+        });
+        const res = await findPhoneForContact({
+            agencyId: 'a', contactId: 7, linkedinUrl: 'linkedin.com/in/jane-doe?trk=x', db, logger: quiet, deps: d
+        });
+        assert.equal(res.status, 'found');
+        assert.equal(searched, false);
+        assert.deepEqual(submits, [{ linkedinUrl: 'https://www.linkedin.com/in/jane-doe/', custom: 'contact:7' }]);
+    });
+
+    it('records nothing billed when Enrow rejects the LinkedIn URL', async () => {
+        const db = fakeDb(baseContact);
+        const { deps: d, submits } = deps({
             submitEnrowPhoneFind: async (key, search) => {
                 submits.push(search);
-                if (search.linkedinUrl) throw Object.assign(new Error('Invalid linkedin_url format'), { status: 400 });
-                return { id: 'srch-2', creditsUsed: 50 };
+                throw Object.assign(new Error('Invalid linkedin_url format'), { status: 400 });
             }
         });
         const res = await findPhoneForContact({ agencyId: 'a', contactId: 7, db, logger: quiet, deps: d });
-        assert.equal(res.status, 'found');
-        assert.equal(submits.length, 2);
-        assert.equal(submits[1].firstName, 'Jane');
+        assert.equal(res.status, 'error');
+        assert.equal(submits.length, 1);
+        assert.equal(db.state.phone_status, 'error');
     });
 
     it('records a miss so the contact is never billed again', async () => {
@@ -225,11 +232,11 @@ describe('findPhoneForContact', () => {
         assert.deepEqual(polled, ['srch-1']);
     });
 
-    it('skips without spending when there is no LinkedIn match and no full name', async () => {
-        const db = fakeDb({ ...baseContact, full_name: 'Jane' });
-        const { deps: d, submits } = deps({ searchLead: async () => ({ url: null, confidence: 0 }) });
+    it('skips without spending when there is no LinkedIn match', async () => {
+        const db = fakeDb(baseContact);
+        const { deps: d, submits } = deps({ findPersonLinkedin: async () => ({ url: null, confidence: 0 }) });
         const res = await findPhoneForContact({ agencyId: 'a', contactId: 7, db, logger: quiet, deps: d });
-        assert.deepEqual(res, { status: 'error', reason: 'no_search_input' });
+        assert.deepEqual(res, { status: 'error', reason: 'no_linkedin' });
         assert.equal(submits.length, 0);
     });
 });
