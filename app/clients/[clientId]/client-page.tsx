@@ -73,6 +73,7 @@ import { InstantlyPollSettings } from "@/components/instantly-poll-settings";
 import { buildInstantlyCardModel, buildMetaAdsCardModel, buildStageCardModel, buildStoreQualifyCardModel, formatStageCost, type StageCardModel } from "@/lib/pipeline/stageCardModel";
 import { useConfirm } from "@/components/confirm-dialog";
 import { LeadActivityFilterRow } from "@/components/lead-activity-filter-row";
+import { buildTimelineRows, dropLateCampaignLinks, dropRepeatedStatusEvents, type MinorEventKind } from "@/lib/leads/activityTimeline";
 import { AppMultiSelect, AppSelect } from "@/components/app-select";
 import { LeadToolbarMoreMenu } from "@/components/lead-toolbar-more-menu";
 import { StoreLeadsImportModal } from "@/components/storeleads-import-modal";
@@ -1013,7 +1014,7 @@ function getActivityEventGroupKey(event: CollatableActivityEvent) {
 function buildCollatedActivityEvents<T extends CollatableActivityEvent>(events: T[]) {
     if (!Array.isArray(events) || events.length === 0) return [] as Array<T & CollatedActivityEvent>;
 
-    const dedupedEvents = events.filter((event) => {
+    const dedupedEvents = dropLateCampaignLinks(dropRepeatedStatusEvents(events)).filter((event) => {
         if (!event.synthetic || !isInterestActivityEvent(event)) return true;
 
         const eventMs = getActivityEventTimeMs(event);
@@ -16185,10 +16186,11 @@ export default function ClientPage() {
               }
             `}</style>
 
-                        {/* Header: Name + Domain + Status badge */}
+                        {/* Header: icon, name and domain on the left; email and phone on the right */}
                         <div className="modal__header" style={{ paddingBottom: '0.35rem' }}>
                             <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem 1.25rem', marginBottom: '0.5rem' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: '1 1 180px', minWidth: 0 }}>
                                     {selectedLead.domain && (
                                         <img
                                             src={`https://www.google.com/s2/favicons?domain=${selectedLead.domain}&sz=64`}
@@ -16224,174 +16226,170 @@ export default function ClientPage() {
                                             </span>
                                         )}
                                     </div>
+                                    </div>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', flex: '0 1 auto', minWidth: 0 }}>
+                                    {/* Email */}
+                                    {(selectedLead.email || selectedLead.emailFindCompletedAt) && (
+                                        <div style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.5rem',
+                                            flexWrap: 'wrap'
+                                        }}>
+                                            <button
+                                                type="button"
+                                                title={emailCopied ? 'Copied!' : 'Copy email'}
+                                                onClick={() => {
+                                                    if (!selectedLead.email) return;
+                                                    navigator.clipboard.writeText(selectedLead.email);
+                                                    setEmailCopied(true);
+                                                    setTimeout(() => setEmailCopied(false), 2000);
+                                                }}
+                                                style={{
+                                                    background: 'none',
+                                                    border: 'none',
+                                                    padding: 0,
+                                                    cursor: selectedLead.email ? 'pointer' : 'default',
+                                                    color: emailCopied ? 'var(--app-success-text)' : 'var(--app-text-ghost)',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    flexShrink: 0,
+                                                    transition: 'color 0.15s ease'
+                                                }}
+                                            >
+                                                {emailCopied ? (
+                                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                                        <polyline points="20 6 9 17 4 12"/>
+                                                    </svg>
+                                                ) : (
+                                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                                    </svg>
+                                                )}
+                                            </button>
+                                            <span style={{
+                                                fontSize: '0.9rem',
+                                                fontWeight: 500,
+                                                color: selectedLead.email ? 'var(--app-text-high)' : 'var(--app-text-ghost)',
+                                                wordBreak: 'break-all'
+                                            }}>
+                                                {selectedLead.email || 'No email found'}
+                                            </span>
+                                            {(() => {
+                                                const v = getEmailVerifyDisplay(selectedLead.email, selectedLead.status, selectedLead.emailVerifyCompletedAt, selectedLead.emailFindCompletedAt);
+                                                return (
+                                                    <span className={`lead-pastel-chip lead-pastel-chip--status-${v.variant}`} style={{ fontSize: '0.7rem', padding: '0.1rem 0.45rem', flexShrink: 0 }}>
+                                                        {v.label}
+                                                    </span>
+                                                );
+                                            })()}
+                                            {(() => {
+                                                const storedUniboxUrl = leadEvents.find((event) => typeof event.unibox_url === 'string' && event.unibox_url.trim())?.unibox_url?.trim() || null;
+                                                const email = selectedLead.email?.trim() || '';
+                                                const hasCampaign = (selectedLead.campaignsData || []).length > 0;
+                                                const instantlyUrl = storedUniboxUrl
+                                                    || (email && (hasCampaign || leadEvents.length > 0)
+                                                        ? `https://app.instantly.ai/app/unibox?thread_search=${encodeURIComponent(email)}`
+                                                        : null);
+                                                if (!instantlyUrl) return null;
+                                                return (
+                                                    <a
+                                                        href={instantlyUrl}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        title={storedUniboxUrl ? 'Open this thread in Instantly Unibox' : 'Search this email in Instantly Unibox'}
+                                                        className="secondary-button secondary-button--active"
+                                                        style={{
+                                                            flex: '0 0 auto',
+                                                            flexShrink: 0,
+                                                            height: 'auto',
+                                                            minHeight: 0,
+                                                            padding: '0.2rem 0.55rem',
+                                                            fontSize: '0.72rem',
+                                                            textDecoration: 'none',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '0.3rem',
+                                                            cursor: 'pointer'
+                                                        }}
+                                                    >
+                                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                                            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                                                            <polyline points="15 3 21 3 21 9"/>
+                                                            <line x1="10" y1="14" x2="21" y2="3"/>
+                                                        </svg>
+                                                        Instantly
+                                                    </a>
+                                                );
+                                            })()}
+                                        </div>
+                                    )}
+
+                                    {/* Phone — underneath email when Enrow found a number */}
+                                    {selectedLead.phone && (
+                                        <div style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.5rem',
+                                            flexWrap: 'wrap'
+                                        }}>
+                                            <button
+                                                type="button"
+                                                title={phoneCopied ? 'Copied!' : 'Copy phone'}
+                                                onClick={() => {
+                                                    if (!selectedLead.phone) return;
+                                                    navigator.clipboard.writeText(selectedLead.phone);
+                                                    setPhoneCopied(true);
+                                                    setTimeout(() => setPhoneCopied(false), 2000);
+                                                }}
+                                                style={{
+                                                    background: 'none',
+                                                    border: 'none',
+                                                    padding: 0,
+                                                    cursor: 'pointer',
+                                                    color: phoneCopied ? 'var(--app-success-text)' : 'var(--app-text-ghost)',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    flexShrink: 0,
+                                                    transition: 'color 0.15s ease'
+                                                }}
+                                            >
+                                                {phoneCopied ? (
+                                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                                        <polyline points="20 6 9 17 4 12"/>
+                                                    </svg>
+                                                ) : (
+                                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                                                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                                                    </svg>
+                                                )}
+                                            </button>
+                                            <span
+                                                style={{
+                                                    fontSize: '0.9rem',
+                                                    fontWeight: 500,
+                                                    color: 'var(--app-text-high)',
+                                                    wordBreak: 'break-all'
+                                                }}
+                                                title={selectedLead.phoneCountry ? `Phone (${selectedLead.phoneCountry})` : 'Phone'}
+                                            >
+                                                {selectedLead.phone}
+                                            </span>
+                                            {selectedLead.phoneCountry && (
+                                                <span style={{ fontSize: '0.75rem', color: 'var(--app-text-ghost)', flexShrink: 0 }}>
+                                                    {selectedLead.phoneCountry}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
+                                    </div>
                                 </div>
                             </div>
                         </div>
 
                         <div className="modal__body" style={{ paddingTop: 0 }}>
-                            {/* Email — above tabs */}
-                            {(selectedLead.email || selectedLead.emailFindCompletedAt) && (
-                                <div style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.5rem',
-                                    flexWrap: 'wrap',
-                                    margin: selectedLead.phone
-                                        ? '-0.25rem 0 0.35rem'
-                                        : '-0.25rem 0 1rem'
-                                }}>
-                                    <button
-                                        type="button"
-                                        title={emailCopied ? 'Copied!' : 'Copy email'}
-                                        onClick={() => {
-                                            if (!selectedLead.email) return;
-                                            navigator.clipboard.writeText(selectedLead.email);
-                                            setEmailCopied(true);
-                                            setTimeout(() => setEmailCopied(false), 2000);
-                                        }}
-                                        style={{
-                                            background: 'none',
-                                            border: 'none',
-                                            padding: 0,
-                                            cursor: selectedLead.email ? 'pointer' : 'default',
-                                            color: emailCopied ? 'var(--app-success-text)' : 'var(--app-text-ghost)',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            flexShrink: 0,
-                                            transition: 'color 0.15s ease'
-                                        }}
-                                    >
-                                        {emailCopied ? (
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                                <polyline points="20 6 9 17 4 12"/>
-                                            </svg>
-                                        ) : (
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                                            </svg>
-                                        )}
-                                    </button>
-                                    <span style={{
-                                        fontSize: '1.05rem',
-                                        fontWeight: 500,
-                                        color: selectedLead.email ? 'var(--app-text-high)' : 'var(--app-text-ghost)',
-                                        wordBreak: 'break-all'
-                                    }}>
-                                        {selectedLead.email || 'No email found'}
-                                    </span>
-                                    {(() => {
-                                        const v = getEmailVerifyDisplay(selectedLead.email, selectedLead.status, selectedLead.emailVerifyCompletedAt, selectedLead.emailFindCompletedAt);
-                                        return (
-                                            <span className={`lead-pastel-chip lead-pastel-chip--status-${v.variant}`} style={{ fontSize: '0.7rem', padding: '0.1rem 0.45rem', flexShrink: 0 }}>
-                                                {v.label}
-                                            </span>
-                                        );
-                                    })()}
-                                    {(() => {
-                                        const storedUniboxUrl = leadEvents.find((event) => typeof event.unibox_url === 'string' && event.unibox_url.trim())?.unibox_url?.trim() || null;
-                                        const email = selectedLead.email?.trim() || '';
-                                        const hasCampaign = (selectedLead.campaignsData || []).length > 0;
-                                        const instantlyUrl = storedUniboxUrl
-                                            || (email && (hasCampaign || leadEvents.length > 0)
-                                                ? `https://app.instantly.ai/app/unibox?thread_search=${encodeURIComponent(email)}`
-                                                : null);
-                                        if (!instantlyUrl) return null;
-                                        return (
-                                            <a
-                                                href={instantlyUrl}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                title={storedUniboxUrl ? 'Open this thread in Instantly Unibox' : 'Search this email in Instantly Unibox'}
-                                                className="secondary-button secondary-button--active"
-                                                style={{
-                                                    flex: '0 0 auto',
-                                                    flexShrink: 0,
-                                                    height: 'auto',
-                                                    minHeight: 0,
-                                                    padding: '0.2rem 0.55rem',
-                                                    fontSize: '0.72rem',
-                                                    textDecoration: 'none',
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '0.3rem',
-                                                    cursor: 'pointer'
-                                                }}
-                                            >
-                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-                                                    <polyline points="15 3 21 3 21 9"/>
-                                                    <line x1="10" y1="14" x2="21" y2="3"/>
-                                                </svg>
-                                                Instantly
-                                            </a>
-                                        );
-                                    })()}
-                                </div>
-                            )}
-
-                            {/* Phone — underneath email when Enrow found a number */}
-                            {selectedLead.phone && (
-                                <div style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.5rem',
-                                    flexWrap: 'wrap',
-                                    margin: (selectedLead.email || selectedLead.emailFindCompletedAt)
-                                        ? '0 0 1rem'
-                                        : '-0.25rem 0 1rem'
-                                }}>
-                                    <button
-                                        type="button"
-                                        title={phoneCopied ? 'Copied!' : 'Copy phone'}
-                                        onClick={() => {
-                                            if (!selectedLead.phone) return;
-                                            navigator.clipboard.writeText(selectedLead.phone);
-                                            setPhoneCopied(true);
-                                            setTimeout(() => setPhoneCopied(false), 2000);
-                                        }}
-                                        style={{
-                                            background: 'none',
-                                            border: 'none',
-                                            padding: 0,
-                                            cursor: 'pointer',
-                                            color: phoneCopied ? 'var(--app-success-text)' : 'var(--app-text-ghost)',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            flexShrink: 0,
-                                            transition: 'color 0.15s ease'
-                                        }}
-                                    >
-                                        {phoneCopied ? (
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                                <polyline points="20 6 9 17 4 12"/>
-                                            </svg>
-                                        ) : (
-                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                                            </svg>
-                                        )}
-                                    </button>
-                                    <span
-                                        style={{
-                                            fontSize: '1.05rem',
-                                            fontWeight: 500,
-                                            color: 'var(--app-text-high)',
-                                            wordBreak: 'break-all'
-                                        }}
-                                        title={selectedLead.phoneCountry ? `Phone (${selectedLead.phoneCountry})` : 'Phone'}
-                                    >
-                                        {selectedLead.phone}
-                                    </span>
-                                    {selectedLead.phoneCountry && (
-                                        <span style={{ fontSize: '0.75rem', color: 'var(--app-text-ghost)', flexShrink: 0 }}>
-                                            {selectedLead.phoneCountry}
-                                        </span>
-                                    )}
-                                </div>
-                            )}
-
                             <div className="tab-nav tab-nav--flush" style={{ marginBottom: '1rem' }}>
                                 {([
                                     { key: 'detail', label: 'Detail' },
@@ -16411,132 +16409,6 @@ export default function ClientPage() {
 
                             {leadModalTab === 'detail' ? (
                                 <>
-
-                            {/* Lead Info — compressed metadata block */}
-                            <div style={{ marginBottom: '1.25rem' }}>
-                                <p style={{
-                                    margin: '0 0 0.6rem',
-                                    fontSize: '0.75rem',
-                                    fontWeight: 600,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.06em',
-                                    color: 'var(--app-text-ghost)'
-                                }}>Lead Info</p>
-                                <div style={{
-                                    display: 'grid',
-                                    gridTemplateColumns: 'auto 1fr',
-                                    gap: '0.35rem 0.75rem',
-                                    fontSize: '0.9rem',
-                                    lineHeight: 1.6
-                                }}>
-                                    {hasValidFounderName(selectedLead.founderName) ? (
-                                        <>
-                                            <span style={{ color: 'var(--app-text-faint)' }}>Founder</span>
-                                            <span style={{ color: 'var(--app-text-high)' }}>{selectedLead.founderName}</span>
-                                        </>
-                                    ) : (
-                                        <>
-                                            <span style={{ color: 'var(--app-text-faint)' }}>Founder</span>
-                                            <span>{renderFounderNameCell(selectedLead.founderName, selectedLead.founderFindCompletedAt)}</span>
-                                        </>
-                                    )}
-                                    {selectedLead.createdAt && (
-                                        <>
-                                            <span style={{ color: 'var(--app-text-faint)' }}>Created</span>
-                                            <span style={{ color: 'var(--app-text-muted)' }}>
-                                                {new Date(selectedLead.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
-                                            </span>
-                                        </>
-                                    )}
-                                    {selectedLead.campaigns && selectedLead.campaigns.length > 0 && (
-                                        <>
-                                            <span style={{ color: 'var(--app-text-faint)' }}>Source</span>
-                                            <span style={{ color: 'var(--app-text-muted)' }}>
-                                                {getCampaignNamesForLead(selectedLead)[0] || 'Pipeline'}
-                                            </span>
-                                        </>
-                                    )}
-                                </div>
-                            </div>
-
-
-                            {/* Lists */}
-                            <div style={{ marginBottom: '1.25rem' }}>
-                                <p style={{
-                                    margin: '0 0 0.4rem',
-                                    fontSize: '0.75rem',
-                                    fontWeight: 600,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.06em',
-                                    color: 'var(--app-text-ghost)'
-                                }}>Lists</p>
-                                <div className="lead-pastel-chip-list">
-                                    {(selectedLead.lists || []).map((list) => (
-                                        <span
-                                            key={list.id}
-                                            className="lead-pastel-chip lead-pastel-chip--list"
-                                            style={{ gap: '0.35rem' }}
-                                        >
-                                            {list.name}
-                                            <button
-                                                type="button"
-                                                onClick={() => handleRemoveLeadFromList(String(selectedLead.id), Number(list.id))}
-                                                disabled={mutatingLists}
-                                                aria-label={`Remove from ${list.name}`}
-                                                style={{
-                                                    border: 'none',
-                                                    background: 'transparent',
-                                                    color: 'inherit',
-                                                    cursor: mutatingLists ? 'not-allowed' : 'pointer',
-                                                    padding: 0,
-                                                    lineHeight: 1,
-                                                    fontSize: '0.9rem'
-                                                }}
-                                            >
-                                                ×
-                                            </button>
-                                        </span>
-                                    ))}
-                                    <button
-                                        type="button"
-                                        className="secondary-button secondary-button--active"
-                                        onClick={() => openAddToListModal(String(selectedLead.id))}
-                                        disabled={mutatingLists || listModalBusy}
-                                        style={{
-                                            flex: '0 0 auto',
-                                            width: 'auto',
-                                            height: 'auto',
-                                            minHeight: 0,
-                                            padding: '0.15rem 0.55rem',
-                                            fontSize: '0.72rem',
-                                            whiteSpace: 'nowrap'
-                                        }}
-                                    >
-                                        Add to list
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* First Line */}
-                            {selectedLead.firstLine && (
-                                <div style={{ marginBottom: '1.25rem' }}>
-                                    <p style={{
-                                        margin: '0 0 0.4rem',
-                                        fontSize: '0.75rem',
-                                        fontWeight: 600,
-                                        textTransform: 'uppercase',
-                                        letterSpacing: '0.06em',
-                                        color: 'var(--app-text-ghost)'
-                                    }}>First Line</p>
-                                    <p style={{
-                                        margin: 0,
-                                        fontSize: '0.9rem',
-                                        color: 'var(--app-text)',
-                                        lineHeight: 1.6,
-                                        fontStyle: 'italic'
-                                    }}>{selectedLead.firstLine}</p>
-                                </div>
-                            )}
 
                             {/* Campaign Outcomes — signal, not logs */}
                             {selectedLead.campaignsData && selectedLead.campaignsData.length > 0 && (
@@ -17075,6 +16947,244 @@ export default function ClientPage() {
                                             <p style={{ fontSize: '0.85rem', color: 'var(--app-text-ghost)', margin: 0 }}>No events yet</p>
                                         );
 
+                                        // Routine events render as one small line; clicking still opens the details.
+                                        const renderEvent = (evt: (typeof allEvents)[number], minor: MinorEventKind | null) => {
+                                            const labelNorm = evt.displayLabel.toLowerCase().replace(/[_ ]+/g, ' ').trim();
+                                            const isDayN = /^day \d+$/.test(labelNorm);
+                                            const dotColor = evt.event_type === 'added_to_campaign'
+                                                ? 'var(--app-warn-solid)'
+                                                : evt.event_type === 'email_found'
+                                                    ? 'var(--app-success-solid)'
+                                                    : evt.event_type === 'email_not_found'
+                                                        ? 'var(--app-text-ghost)'
+                                                        : evt.event_type === 'email_verified' || evt.event_type === 'first_line_written'
+                                                            ? 'var(--app-info-solid)'
+                                                            : isDayN
+                                                                ? 'var(--app-success-solid)'
+                                                                : getInstantlyActivityColor(evt.event_type, evt.displayLabel);
+
+                                            const dateTimeStr = formatLeadActivityTimestamp(evt.event_timestamp);
+                                            const sourceLogo = getActivitySourceLogo(evt);
+                                            const rawSnippet = evt.reply_text_snippet
+                                                || (evt.event_type === 'added_to_campaign' ? evt.message_text : null)
+                                                || (evt.message_text ? evt.message_text.split('\n').find(l => l.trim()) || null : null);
+                                            const snippet = rawSnippet
+                                                ? rawSnippet.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+                                                : '';
+                                            const fullContent = (evt.message_text || rawSnippet || '')
+                                                .replace(/\r\n|\r/g, '\n');
+                                            const isHtmlContent = looksLikeHtml(fullContent);
+                                            const htmlToRender = isHtmlContent && /<\s*(?:br|p|div|li|tr|h[1-6]|blockquote)\b/i.test(fullContent)
+                                                ? fullContent
+                                                : fullContent.replace(/\n/g, '<br>');
+                                            const preview = snippet || evt.campaign_name || evt.subtitle || (evt.secondaryLabel ? `Includes ${evt.secondaryLabel.toLowerCase()}` : '');
+                                            const hasDetails = Boolean(fullContent || (minor && evt.subtitle) || evt.campaign_name || evt.reply_category || evt.secondaryLabel || evt.images?.length);
+                                            const isExpanded = expandedLeadActivityIds.includes(evt.id);
+                                            const toggleExpanded = () => {
+                                                if (!hasDetails) return;
+                                                setExpandedLeadActivityIds((prev) => (
+                                                    prev.includes(evt.id)
+                                                        ? prev.filter((id) => id !== evt.id)
+                                                        : [...prev, evt.id]
+                                                ));
+                                            };
+
+                                            return (
+                                                <div
+                                                    key={evt.id}
+                                                    role={hasDetails ? 'button' : undefined}
+                                                    tabIndex={hasDetails ? 0 : undefined}
+                                                    aria-expanded={hasDetails ? isExpanded : undefined}
+                                                    onClick={(e) => {
+                                                        if ((e.target as HTMLElement).closest('a')) return;
+                                                        toggleExpanded();
+                                                    }}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === 'Enter' || e.key === ' ') {
+                                                            e.preventDefault();
+                                                            toggleExpanded();
+                                                        }
+                                                    }}
+                                                    style={{
+                                                        position: 'relative',
+                                                        display: 'flex',
+                                                        flexDirection: 'column',
+                                                        justifyContent: isExpanded ? 'flex-start' : 'center',
+                                                        minHeight: isExpanded || minor ? undefined : '4.25rem',
+                                                        padding: minor && !isExpanded ? '0.2rem 0.6rem' : '0.5rem 0.6rem',
+                                                        marginBottom: '0.5rem',
+                                                        background: minor && !isExpanded ? 'transparent' : 'var(--app-surface-3)',
+                                                        border: `1px solid ${minor && !isExpanded ? 'transparent' : 'var(--app-border)'}`,
+                                                        borderRadius: '10px',
+                                                        cursor: hasDetails ? 'pointer' : 'default',
+                                                        outline: 'none',
+                                                    }}
+                                                >
+                                                    <div>
+                                                        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '0.4rem', minHeight: '1.2rem', minWidth: 0 }}>
+                                                            {/* Dot */}
+                                                            <div style={{
+                                                                position: 'absolute',
+                                                                left: 'calc(-1.6rem - 1px)',
+                                                                top: '40%',
+                                                                width: '7px',
+                                                                height: '7px',
+                                                                borderRadius: '50%',
+                                                                background: dotColor,
+                                                                transform: 'translateY(-50%)'
+                                                            }} />
+                                                            {sourceLogo && (
+                                                                <img
+                                                                    src={sourceLogo.src}
+                                                                    alt={sourceLogo.alt}
+                                                                    title={sourceLogo.alt}
+                                                                    className={sourceLogo.className}
+                                                                    style={{
+                                                                        width: 12.8,
+                                                                        height: 12.8,
+                                                                        flexShrink: 0,
+                                                                        borderRadius: 3,
+                                                                        objectFit: 'contain',
+                                                                        display: 'block'
+                                                                    }}
+                                                                />
+                                                            )}
+                                                            <span style={{
+                                                                fontSize: minor ? '0.76rem' : '0.82rem',
+                                                                fontWeight: minor ? 400 : 500,
+                                                                color: minor ? 'var(--app-text-muted)' : 'var(--app-text-high)',
+                                                                textTransform: 'capitalize',
+                                                                overflow: 'hidden',
+                                                                textOverflow: 'ellipsis',
+                                                                whiteSpace: 'nowrap',
+                                                                minWidth: 0
+                                                            }}>{evt.displayLabel}</span>
+                                                            <span style={{
+                                                                fontSize: '0.75rem',
+                                                                color: 'var(--app-text-ghost)',
+                                                                flexShrink: 0,
+                                                                fontVariantNumeric: 'tabular-nums'
+                                                            }}>
+                                                                {dateTimeStr}
+                                                            </span>
+                                                        </div>
+                                                        {!isExpanded && !minor && (
+                                                            <p style={{
+                                                                margin: '0.2rem 0 0',
+                                                                minHeight: '1.1rem',
+                                                                fontSize: '0.76rem',
+                                                                color: 'var(--app-text-faint)',
+                                                                lineHeight: 1.45,
+                                                                overflow: 'hidden',
+                                                                textOverflow: 'ellipsis',
+                                                                whiteSpace: 'nowrap'
+                                                            }}>
+                                                                {preview || '\u00a0'}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                    {isExpanded && (
+                                                        <div style={{
+                                                            display: 'flex',
+                                                            flexDirection: 'column',
+                                                            gap: '0.35rem',
+                                                            marginTop: '0.35rem',
+                                                            paddingTop: '0.4rem',
+                                                            borderTop: '1px solid var(--app-border)'
+                                                        }}>
+                                                            {evt.secondaryLabel && (
+                                                                <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--app-text-muted)' }}>
+                                                                    Includes {evt.secondaryLabel.toLowerCase()}
+                                                                </p>
+                                                            )}
+                                                            {evt.campaign_name && (
+                                                                <span style={{
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    alignSelf: 'flex-start',
+                                                                    gap: '0.3rem',
+                                                                    padding: '0.15rem 0.5rem',
+                                                                    borderRadius: '999px',
+                                                                    background: 'var(--app-surface-3)',
+                                                                    border: '1px solid var(--app-border)',
+                                                                    fontSize: '0.72rem',
+                                                                    color: 'var(--app-text-faint)',
+                                                                    lineHeight: 1.4
+                                                                }}>
+                                                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, opacity: 0.7 }}>
+                                                                        <line x1="22" y1="2" x2="11" y2="13" />
+                                                                        <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                                                                    </svg>
+                                                                    {evt.campaign_name}
+                                                                </span>
+                                                            )}
+                                                            {minor && evt.subtitle && (
+                                                                <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--app-text-muted)' }}>{evt.subtitle}</p>
+                                                            )}
+                                                            {fullContent && (
+                                                                <div style={{
+                                                                    maxHeight: '280px',
+                                                                    overflow: 'auto',
+                                                                    fontSize: '0.78rem',
+                                                                    color: 'var(--app-text-muted)',
+                                                                    lineHeight: 1.55,
+                                                                    wordBreak: 'break-word',
+                                                                    whiteSpace: isHtmlContent ? 'normal' : 'pre-wrap'
+                                                                }}>
+                                                                    {isHtmlContent
+                                                                        ? <div dangerouslySetInnerHTML={{ __html: htmlToRender }} />
+                                                                        : fullContent
+                                                                    }
+                                                                </div>
+                                                            )}
+                                                            {evt.images && evt.images.length > 0 && (
+                                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                                                                    {evt.images.map((image, imageIdx) => (
+                                                                        <a
+                                                                            key={`${evt.id}-img-${imageIdx}`}
+                                                                            href={image.url}
+                                                                            target="_blank"
+                                                                            rel="noopener noreferrer"
+                                                                            title={image.name || 'Attached image'}
+                                                                            style={{
+                                                                                width: 72,
+                                                                                height: 72,
+                                                                                borderRadius: 8,
+                                                                                overflow: 'hidden',
+                                                                                border: '1px solid var(--app-border)',
+                                                                                background: 'var(--app-surface-3)',
+                                                                                display: 'block',
+                                                                                flexShrink: 0
+                                                                            }}
+                                                                        >
+                                                                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                                            <img
+                                                                                src={image.url}
+                                                                                alt={image.name || 'Attached image'}
+                                                                                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                                                            />
+                                                                        </a>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+                                                            {evt.reply_category && (
+                                                                <span style={{
+                                                                    display: 'inline-block',
+                                                                    alignSelf: 'flex-start',
+                                                                    padding: '0.1rem 0.4rem',
+                                                                    borderRadius: '4px',
+                                                                    fontSize: '0.72rem',
+                                                                    fontWeight: 500,
+                                                                    background: evt.reply_category === 'Interested' ? 'var(--app-success-bg)' : 'var(--app-surface-3)',
+                                                                    color: evt.reply_category === 'Interested' ? 'var(--app-success-text)' : 'var(--app-text-ghost)'
+                                                                }}>{evt.reply_category}</span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        };
+
                                         return (
                                             <div style={{ position: 'relative', paddingLeft: '1rem' }}>
                                                 {/* Vertical line */}
@@ -17086,237 +17196,56 @@ export default function ClientPage() {
                                                     width: '1px',
                                                     background: 'var(--app-surface-2)'
                                                 }} />
-                                                {allEvents.map((evt) => {
-                                                    const labelNorm = evt.displayLabel.toLowerCase().replace(/[_ ]+/g, ' ').trim();
-                                                    const isDayN = /^day \d+$/.test(labelNorm);
-                                                    const dotColor = evt.event_type === 'added_to_campaign'
-                                                        ? 'var(--app-warn-solid)'
-                                                        : evt.event_type === 'email_found'
-                                                            ? 'var(--app-success-solid)'
-                                                            : evt.event_type === 'email_not_found'
-                                                                ? 'var(--app-text-ghost)'
-                                                                : evt.event_type === 'email_verified' || evt.event_type === 'first_line_written'
-                                                                    ? 'var(--app-info-solid)'
-                                                                    : isDayN
-                                                                        ? 'var(--app-success-solid)'
-                                                                        : getInstantlyActivityColor(evt.event_type, evt.displayLabel);
-
-                                                    const dateTimeStr = formatLeadActivityTimestamp(evt.event_timestamp);
-                                                    const sourceLogo = getActivitySourceLogo(evt);
-                                                    const rawSnippet = evt.reply_text_snippet
-                                                        || (evt.event_type === 'added_to_campaign' ? evt.message_text : null)
-                                                        || (evt.message_text ? evt.message_text.split('\n').find(l => l.trim()) || null : null);
-                                                    const snippet = rawSnippet
-                                                        ? rawSnippet.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-                                                        : '';
-                                                    const fullContent = (evt.message_text || rawSnippet || '')
-                                                        .replace(/\r\n|\r/g, '\n');
-                                                    const isHtmlContent = looksLikeHtml(fullContent);
-                                                    const htmlToRender = isHtmlContent && /<\s*(?:br|p|div|li|tr|h[1-6]|blockquote)\b/i.test(fullContent)
-                                                        ? fullContent
-                                                        : fullContent.replace(/\n/g, '<br>');
-                                                    const preview = snippet || evt.campaign_name || evt.subtitle || (evt.secondaryLabel ? `Includes ${evt.secondaryLabel.toLowerCase()}` : '');
-                                                    const hasDetails = Boolean(fullContent || evt.campaign_name || evt.reply_category || evt.secondaryLabel || evt.images?.length);
-                                                    const isExpanded = expandedLeadActivityIds.includes(evt.id);
-                                                    const toggleExpanded = () => {
-                                                        if (!hasDetails) return;
-                                                        setExpandedLeadActivityIds((prev) => (
-                                                            prev.includes(evt.id)
-                                                                ? prev.filter((id) => id !== evt.id)
-                                                                : [...prev, evt.id]
-                                                        ));
-                                                    };
-
+                                                {buildTimelineRows(allEvents).map((row) => {
+                                                    if (row.type === 'event') return renderEvent(row.event, row.minor);
+                                                    const isOpen = expandedLeadActivityIds.includes(row.id);
                                                     return (
-                                                        <div
-                                                            key={evt.id}
-                                                            role={hasDetails ? 'button' : undefined}
-                                                            tabIndex={hasDetails ? 0 : undefined}
-                                                            aria-expanded={hasDetails ? isExpanded : undefined}
-                                                            onClick={(e) => {
-                                                                if ((e.target as HTMLElement).closest('a')) return;
-                                                                toggleExpanded();
-                                                            }}
-                                                            onKeyDown={(e) => {
-                                                                if (e.key === 'Enter' || e.key === ' ') {
-                                                                    e.preventDefault();
-                                                                    toggleExpanded();
-                                                                }
-                                                            }}
-                                                            style={{
-                                                                position: 'relative',
-                                                                display: 'flex',
-                                                                flexDirection: 'column',
-                                                                justifyContent: isExpanded ? 'flex-start' : 'center',
-                                                                minHeight: isExpanded ? undefined : '4.25rem',
-                                                                padding: '0.5rem 0.6rem',
-                                                                marginBottom: '0.5rem',
-                                                                background: 'var(--app-surface-3)',
-                                                                border: '1px solid var(--app-border)',
-                                                                borderRadius: '10px',
-                                                                cursor: hasDetails ? 'pointer' : 'default',
-                                                                outline: 'none',
-                                                            }}
-                                                        >
-                                                            <div>
-                                                                <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '0.4rem', minHeight: '1.2rem', minWidth: 0 }}>
-                                                                    {/* Dot */}
-                                                                    <div style={{
-                                                                        position: 'absolute',
-                                                                        left: 'calc(-1.6rem - 1px)',
-                                                                        top: '40%',
-                                                                        width: '7px',
-                                                                        height: '7px',
-                                                                        borderRadius: '50%',
-                                                                        background: dotColor,
-                                                                        transform: 'translateY(-50%)'
-                                                                    }} />
-                                                                    {sourceLogo && (
-                                                                        <img
-                                                                            src={sourceLogo.src}
-                                                                            alt={sourceLogo.alt}
-                                                                            title={sourceLogo.alt}
-                                                                            className={sourceLogo.className}
-                                                                            style={{
-                                                                                width: 12.8,
-                                                                                height: 12.8,
-                                                                                flexShrink: 0,
-                                                                                borderRadius: 3,
-                                                                                objectFit: 'contain',
-                                                                                display: 'block'
-                                                                            }}
-                                                                        />
-                                                                    )}
-                                                                    <span style={{
-                                                                        fontSize: '0.82rem',
-                                                                        fontWeight: 500,
-                                                                        color: 'var(--app-text-high)',
-                                                                        textTransform: 'capitalize',
-                                                                        overflow: 'hidden',
-                                                                        textOverflow: 'ellipsis',
-                                                                        whiteSpace: 'nowrap',
-                                                                        minWidth: 0
-                                                                    }}>{evt.displayLabel}</span>
-                                                                    <span style={{
-                                                                        fontSize: '0.75rem',
-                                                                        color: 'var(--app-text-ghost)',
-                                                                        flexShrink: 0,
-                                                                        fontVariantNumeric: 'tabular-nums'
-                                                                    }}>
-                                                                        {dateTimeStr}
-                                                                    </span>
-                                                                </div>
-                                                                {!isExpanded && (
-                                                                    <p style={{
-                                                                        margin: '0.2rem 0 0',
-                                                                        minHeight: '1.1rem',
-                                                                        fontSize: '0.76rem',
-                                                                        color: 'var(--app-text-faint)',
-                                                                        lineHeight: 1.45,
-                                                                        overflow: 'hidden',
-                                                                        textOverflow: 'ellipsis',
-                                                                        whiteSpace: 'nowrap'
-                                                                    }}>
-                                                                        {preview || '\u00a0'}
-                                                                    </p>
-                                                                )}
-                                                            </div>
-                                                            {isExpanded && (
-                                                                <div style={{
+                                                        <Fragment key={row.id}>
+                                                            <button
+                                                                type="button"
+                                                                aria-expanded={isOpen}
+                                                                onClick={() => setExpandedLeadActivityIds((prev) => (
+                                                                    prev.includes(row.id)
+                                                                        ? prev.filter((id) => id !== row.id)
+                                                                        : [...prev, row.id]
+                                                                ))}
+                                                                style={{
+                                                                    position: 'relative',
                                                                     display: 'flex',
-                                                                    flexDirection: 'column',
-                                                                    gap: '0.35rem',
-                                                                    marginTop: '0.35rem',
-                                                                    paddingTop: '0.4rem',
-                                                                    borderTop: '1px solid var(--app-border)'
-                                                                }}>
-                                                                    {evt.secondaryLabel && (
-                                                                        <p style={{ margin: 0, fontSize: '0.72rem', color: 'var(--app-text-muted)' }}>
-                                                                            Includes {evt.secondaryLabel.toLowerCase()}
-                                                                        </p>
-                                                                    )}
-                                                                    {evt.campaign_name && (
-                                                                        <span style={{
-                                                                            display: 'inline-flex',
-                                                                            alignItems: 'center',
-                                                                            alignSelf: 'flex-start',
-                                                                            gap: '0.3rem',
-                                                                            padding: '0.15rem 0.5rem',
-                                                                            borderRadius: '999px',
-                                                                            background: 'var(--app-surface-3)',
-                                                                            border: '1px solid var(--app-border)',
-                                                                            fontSize: '0.72rem',
-                                                                            color: 'var(--app-text-faint)',
-                                                                            lineHeight: 1.4
-                                                                        }}>
-                                                                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, opacity: 0.7 }}>
-                                                                                <line x1="22" y1="2" x2="11" y2="13" />
-                                                                                <polygon points="22 2 15 22 11 13 2 9 22 2" />
-                                                                            </svg>
-                                                                            {evt.campaign_name}
-                                                                        </span>
-                                                                    )}
-                                                                    {fullContent && (
-                                                                        <div style={{
-                                                                            maxHeight: '280px',
-                                                                            overflow: 'auto',
-                                                                            fontSize: '0.78rem',
-                                                                            color: 'var(--app-text-muted)',
-                                                                            lineHeight: 1.55,
-                                                                            wordBreak: 'break-word',
-                                                                            whiteSpace: isHtmlContent ? 'normal' : 'pre-wrap'
-                                                                        }}>
-                                                                            {isHtmlContent
-                                                                                ? <div dangerouslySetInnerHTML={{ __html: htmlToRender }} />
-                                                                                : fullContent
-                                                                            }
-                                                                        </div>
-                                                                    )}
-                                                                    {evt.images && evt.images.length > 0 && (
-                                                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                                                                            {evt.images.map((image, imageIdx) => (
-                                                                                <a
-                                                                                    key={`${evt.id}-img-${imageIdx}`}
-                                                                                    href={image.url}
-                                                                                    target="_blank"
-                                                                                    rel="noopener noreferrer"
-                                                                                    title={image.name || 'Attached image'}
-                                                                                    style={{
-                                                                                        width: 72,
-                                                                                        height: 72,
-                                                                                        borderRadius: 8,
-                                                                                        overflow: 'hidden',
-                                                                                        border: '1px solid var(--app-border)',
-                                                                                        background: 'var(--app-surface-3)',
-                                                                                        display: 'block',
-                                                                                        flexShrink: 0
-                                                                                    }}
-                                                                                >
-                                                                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                                                    <img
-                                                                                        src={image.url}
-                                                                                        alt={image.name || 'Attached image'}
-                                                                                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                                                                                    />
-                                                                                </a>
-                                                                            ))}
-                                                                        </div>
-                                                                    )}
-                                                                    {evt.reply_category && (
-                                                                        <span style={{
-                                                                            display: 'inline-block',
-                                                                            alignSelf: 'flex-start',
-                                                                            padding: '0.1rem 0.4rem',
-                                                                            borderRadius: '4px',
-                                                                            fontSize: '0.72rem',
-                                                                            fontWeight: 500,
-                                                                            background: evt.reply_category === 'Interested' ? 'var(--app-success-bg)' : 'var(--app-surface-3)',
-                                                                            color: evt.reply_category === 'Interested' ? 'var(--app-success-text)' : 'var(--app-text-ghost)'
-                                                                        }}>{evt.reply_category}</span>
-                                                                    )}
-                                                                </div>
-                                                            )}
-                                                        </div>
+                                                                    alignItems: 'center',
+                                                                    gap: '0.4rem',
+                                                                    width: '100%',
+                                                                    padding: '0.2rem 0.6rem',
+                                                                    marginBottom: '0.5rem',
+                                                                    background: 'transparent',
+                                                                    border: '1px solid transparent',
+                                                                    font: 'inherit',
+                                                                    fontSize: '0.76rem',
+                                                                    color: 'var(--app-text-muted)',
+                                                                    textAlign: 'left',
+                                                                    cursor: 'pointer'
+                                                                }}
+                                                            >
+                                                                <span style={{
+                                                                    position: 'absolute',
+                                                                    left: 'calc(-1rem - 1px)',
+                                                                    top: '50%',
+                                                                    width: '7px',
+                                                                    height: '7px',
+                                                                    borderRadius: '50%',
+                                                                    background: 'var(--app-text-ghost)',
+                                                                    transform: 'translateY(-50%)'
+                                                                }} />
+                                                                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, transform: isOpen ? 'rotate(90deg)' : undefined }}>
+                                                                    <polyline points="9 18 15 12 9 6" />
+                                                                </svg>
+                                                                <span>{row.label}</span>
+                                                                <span style={{ color: 'var(--app-text-ghost)', fontVariantNumeric: 'tabular-nums' }}>
+                                                                    {formatLeadActivityTimestamp(row.events[0].event_timestamp)}
+                                                                </span>
+                                                            </button>
+                                                            {isOpen && row.events.map((evt) => renderEvent(evt, row.kind))}
+                                                        </Fragment>
                                                     );
                                                 })}
                                             </div>
@@ -17374,6 +17303,133 @@ export default function ClientPage() {
 
                                 </>
                             ) : (
+                                <>
+
+                            {/* Lead Info — compressed metadata block */}
+                            <div style={{ marginBottom: '1.25rem' }}>
+                                <p style={{
+                                    margin: '0 0 0.6rem',
+                                    fontSize: '0.75rem',
+                                    fontWeight: 600,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.06em',
+                                    color: 'var(--app-text-ghost)'
+                                }}>Lead Info</p>
+                                <div style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'auto 1fr',
+                                    gap: '0.35rem 0.75rem',
+                                    fontSize: '0.9rem',
+                                    lineHeight: 1.6
+                                }}>
+                                    {hasValidFounderName(selectedLead.founderName) ? (
+                                        <>
+                                            <span style={{ color: 'var(--app-text-faint)' }}>Founder</span>
+                                            <span style={{ color: 'var(--app-text-high)' }}>{selectedLead.founderName}</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <span style={{ color: 'var(--app-text-faint)' }}>Founder</span>
+                                            <span>{renderFounderNameCell(selectedLead.founderName, selectedLead.founderFindCompletedAt)}</span>
+                                        </>
+                                    )}
+                                    {selectedLead.createdAt && (
+                                        <>
+                                            <span style={{ color: 'var(--app-text-faint)' }}>Created</span>
+                                            <span style={{ color: 'var(--app-text-muted)' }}>
+                                                {new Date(selectedLead.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
+                                            </span>
+                                        </>
+                                    )}
+                                    {selectedLead.campaigns && selectedLead.campaigns.length > 0 && (
+                                        <>
+                                            <span style={{ color: 'var(--app-text-faint)' }}>Source</span>
+                                            <span style={{ color: 'var(--app-text-muted)' }}>
+                                                {getCampaignNamesForLead(selectedLead)[0] || 'Pipeline'}
+                                            </span>
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Lists */}
+                            <div style={{ marginBottom: '1.25rem' }}>
+                                <p style={{
+                                    margin: '0 0 0.4rem',
+                                    fontSize: '0.75rem',
+                                    fontWeight: 600,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.06em',
+                                    color: 'var(--app-text-ghost)'
+                                }}>Lists</p>
+                                <div className="lead-pastel-chip-list">
+                                    {(selectedLead.lists || []).map((list) => (
+                                        <span
+                                            key={list.id}
+                                            className="lead-pastel-chip lead-pastel-chip--list"
+                                            style={{ gap: '0.35rem' }}
+                                        >
+                                            {list.name}
+                                            <button
+                                                type="button"
+                                                onClick={() => handleRemoveLeadFromList(String(selectedLead.id), Number(list.id))}
+                                                disabled={mutatingLists}
+                                                aria-label={`Remove from ${list.name}`}
+                                                style={{
+                                                    border: 'none',
+                                                    background: 'transparent',
+                                                    color: 'inherit',
+                                                    cursor: mutatingLists ? 'not-allowed' : 'pointer',
+                                                    padding: 0,
+                                                    lineHeight: 1,
+                                                    fontSize: '0.9rem'
+                                                }}
+                                            >
+                                                ×
+                                            </button>
+                                        </span>
+                                    ))}
+                                    <button
+                                        type="button"
+                                        className="secondary-button secondary-button--active"
+                                        onClick={() => openAddToListModal(String(selectedLead.id))}
+                                        disabled={mutatingLists || listModalBusy}
+                                        style={{
+                                            flex: '0 0 auto',
+                                            width: 'auto',
+                                            height: 'auto',
+                                            minHeight: 0,
+                                            padding: '0.15rem 0.55rem',
+                                            fontSize: '0.72rem',
+                                            whiteSpace: 'nowrap'
+                                        }}
+                                    >
+                                        Add to list
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* First Line */}
+                            {selectedLead.firstLine && (
+                                <div style={{ marginBottom: '1.25rem' }}>
+                                    <p style={{
+                                        margin: '0 0 0.4rem',
+                                        fontSize: '0.75rem',
+                                        fontWeight: 600,
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.06em',
+                                        color: 'var(--app-text-ghost)'
+                                    }}>First Line</p>
+                                    <p style={{
+                                        margin: 0,
+                                        fontSize: '0.9rem',
+                                        color: 'var(--app-text)',
+                                        lineHeight: 1.6,
+                                        fontStyle: 'italic'
+                                    }}>{selectedLead.firstLine}</p>
+                                </div>
+                            )}
+
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
                                     <p style={{
                                         margin: 0,
@@ -17563,6 +17619,7 @@ export default function ClientPage() {
                                         );
                                     })()}
                                 </div>
+                                </>
                             )}
 
                         </div>
