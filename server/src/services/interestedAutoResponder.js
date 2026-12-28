@@ -16,6 +16,7 @@ import {
 } from './interestedResearch/trigger.js';
 import { attachWorkflowRunId, stampResearchStep } from './interestedResearch/progress.js';
 import { findPhoneForContact } from './phoneFinder.js';
+import { fixContactNameFromReply } from './contactNameFix.js';
 import { syncCloseLeadForContact } from './closeLeadSync.js';
 import { closeLeadUrl } from './close.js';
 import {
@@ -2195,6 +2196,8 @@ export async function createInterestedAutoResponderDraftFromEvent({
                 );
             }
         }
+
+        await fixContactNameFromReply({ agencyId, contactId, replyText: previousLeadMessage, logger });
 
         // Founder phone (Enrow), in parallel with generation, then the Close lead
         // with whatever number it found. Neither rejects; both are stored on the

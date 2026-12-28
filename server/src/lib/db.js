@@ -166,10 +166,36 @@ export async function batchUpsertCompanies(txClient, agencyId, clientId, rows) {
  * @param {Array} rows - Array of {company_id, role_type, full_name?, email?, email_status?, email_find_completed_at?, email_verify_completed_at?, confidence?, ...} objects
  * @returns {Promise<Array>} Updated/inserted contact rows
  */
-function buildContactUpsertUpdateClause(mergeMode, upsertType = 'default') {
+const SQL_LOCAL_PART = "LOWER(SPLIT_PART(contacts.email, '@', 1))";
+
+/** The first / last word of a name (3+ letters) appears in the contact's address. */
+function sqlNameInEmail(column) {
+    const name = `LOWER(BTRIM(${column}))`;
+    return `(SUBSTRING(${name} FROM '^[^ ]{3,}') IS NOT NULL
+                          AND POSITION(SUBSTRING(${name} FROM '^[^ ]{3,}') IN ${SQL_LOCAL_PART}) > 0
+                      OR SUBSTRING(${name} FROM '[^ ]{3,}$') IS NOT NULL
+                          AND POSITION(SUBSTRING(${name} FROM '[^ ]{3,}$') IN ${SQL_LOCAL_PART}) > 0)`;
+}
+
+/**
+ * A founder lookup carries no email, so the contact keeps the address it has. If
+ * that address is the current name's and not the new one's, renaming would put
+ * one person's name on another person's inbox: keep the name. An invalid
+ * address is no reason to hold on to it.
+ */
+export const KEEP_NAME_OF_EMAIL_OWNER = `EXCLUDED.email IS NULL
+                     AND contacts.email IS NOT NULL
+                     AND contacts.email_status IS DISTINCT FROM 'invalid'
+                     AND COALESCE(${sqlNameInEmail('contacts.full_name')}, FALSE)
+                     AND NOT COALESCE(${sqlNameInEmail('EXCLUDED.full_name')}, FALSE)`;
+
+export function buildContactUpsertUpdateClause(mergeMode, upsertType = 'default') {
     if (mergeMode === 'preserve') {
         return `
-            full_name = COALESCE(EXCLUDED.full_name, contacts.full_name),
+            full_name = CASE
+                WHEN ${KEEP_NAME_OF_EMAIL_OWNER} THEN contacts.full_name
+                ELSE COALESCE(EXCLUDED.full_name, contacts.full_name)
+            END,
             email = COALESCE(EXCLUDED.email, contacts.email),
             email_status = COALESCE(EXCLUDED.email_status, contacts.email_status),
             email_find_completed_at = COALESCE(EXCLUDED.email_find_completed_at, contacts.email_find_completed_at),
@@ -184,6 +210,7 @@ function buildContactUpsertUpdateClause(mergeMode, upsertType = 'default') {
     if (upsertType === 'founders') {
         return `
             full_name = CASE
+                WHEN ${KEEP_NAME_OF_EMAIL_OWNER} THEN contacts.full_name
                 WHEN EXCLUDED.full_name IS NOT NULL AND BTRIM(EXCLUDED.full_name) <> ''
                      AND LOWER(BTRIM(EXCLUDED.full_name)) <> 'not found'
                 THEN EXCLUDED.full_name

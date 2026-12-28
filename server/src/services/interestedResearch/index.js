@@ -50,6 +50,7 @@ import {
 } from './briefUtils.js';
 import { attachWorkflowRunId, stampResearchStep } from './progress.js';
 import { findPhoneForContact } from '../phoneFinder.js';
+import { fixContactNameFromReply } from '../contactNameFix.js';
 import { loadContactCloseUrl, syncCloseLeadForContact } from '../closeLeadSync.js';
 
 export { attachWorkflowRunId, stampResearchStep };
@@ -138,6 +139,8 @@ async function resolveDraftResearchTarget(db, draft) {
 export async function hydrateResearchContext({ draftId, agencyId }) {
     const draft = await loadResearchingDraft(pool, draftId, agencyId);
     await stampResearchStep(draftId, agencyId, 'hydrate');
+    // Before the phone and Close steps, which both go by the contact's name.
+    await fixContactNameFromReply({ agencyId, contactId: draft.contact_id, replyText: draft.previous_lead_message });
     const { domain, companyName } = await resolveDraftResearchTarget(pool, draft);
     return {
         draftId: draft.id,
