@@ -65,8 +65,8 @@ export const FEATURE_FLAGS = [
         group: 'product',
         type: 'boolean',
         default: false,
-        label: 'Close.com leads on positive replies',
-        description: 'When a lead replies interested, create a lead in Close (company, founder name, title, email, phone from the Enrow lookup, website) or link the existing one with that email, so it can be dialed from Close. The ntfy alert and review page link to it. Needs a Close API key in the API Vault.'
+        label: 'Close.com leads on positive replies and bookings',
+        description: 'When a lead replies interested, create a lead in Close (company, founder name, title, email, phone from the Enrow lookup, website) or link the existing one with that email, so it can be dialed from Close. The ntfy alert and review page link to it. When a prospect books on Calendly, the meeting, their booking form answers, phone number and Klaviyo assessment answers are added to the lead too, and its status becomes "Intro Call Booked" (unless it is "Client"). Needs a Close API key in the API Vault.'
     },
     {
         key: 'closeClients',
@@ -104,7 +104,7 @@ export const FEATURE_FLAGS = [
         group: 'product',
         type: 'object',
         label: 'Close lead status',
-        description: 'Status new Close leads are created in, by its name in Close (default "Potential"). Leads that already exist in Close keep their status.',
+        description: 'Status new Close leads are created in, by its name in Close (default "Potential"). Leads that already exist in Close keep their status until they book a call.',
         fields: [
             { key: 'label', type: 'string', label: 'Status name', placeholder: 'Potential' }
         ]

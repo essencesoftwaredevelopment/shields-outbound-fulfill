@@ -78,9 +78,9 @@ function stripHtml(text) {
  *
  * @param {{ full_name?: string | null, email?: string | null, role_type?: string | null, phone?: string | null,
  *           company_domain?: string | null, attributes?: Record<string, unknown> | null }} contact
- * @param {{ campaignName?: string | null }} [context]
+ * @param {{ campaignName?: string | null, source?: string }} [context]  source: what brought the lead in
  */
-export function buildCloseLeadPayload(contact, { campaignName = null } = {}) {
+export function buildCloseLeadPayload(contact, { campaignName = null, source = 'Positive reply' } = {}) {
     const attributes = contact.attributes && typeof contact.attributes === 'object' ? contact.attributes : {};
     const email = String(contact.email || '').trim().toLowerCase();
     const domain = String(contact.company_domain || '').trim().toLowerCase()
@@ -100,7 +100,7 @@ export function buildCloseLeadPayload(contact, { campaignName = null } = {}) {
     return {
         name: company,
         url: domain ? `https://${domain}` : null,
-        description: campaignName ? `Positive reply — ${campaignName}` : 'Positive reply',
+        description: campaignName ? `${source} — ${campaignName}` : source,
         contact: {
             name,
             title,
@@ -127,11 +127,13 @@ function replyNote({ campaignName, replyText }) {
  *   clientId?: number | string | null,
  *   campaignName?: string | null,
  *   replyText?: string | null,
+ *   source?: string,
+ *   note?: boolean,
  *   force?: boolean,
  *   db?: { query: Function },
  *   logger?: (msg: string) => void,
  *   deps?: Partial<typeof defaultDeps>
- * }} args  `force` skips the feature flag (manual "Add to Close"); the key is still required.
+ * }} args  `note: false` leaves the reply note out (the caller writes its own). `force` skips the feature flag (manual "Add to Close"); the key is still required.
  * @returns {Promise<{ status: 'created' | 'linked' | 'exists' | 'disabled' | 'skipped' | 'error', leadId?: string, url?: string | null, reason?: string }>}
  */
 export async function syncCloseLeadForContact({
@@ -140,6 +142,8 @@ export async function syncCloseLeadForContact({
     clientId = null,
     campaignName = null,
     replyText = null,
+    source = 'Positive reply',
+    note = true,
     force = false,
     db = pool,
     logger = (msg) => console.log(msg),
@@ -179,10 +183,10 @@ export async function syncCloseLeadForContact({
         }
 
         try {
-            const payload = buildCloseLeadPayload(contact, { campaignName });
+            const payload = buildCloseLeadPayload(contact, { campaignName, source });
             payload.contact.phoneFirst = contact.phone_source === 'reply';
-            const result = await linkOrCreate(d, apiKey, payload, closeLeadStatusLabel(settings), log);
-            await createNoteQuietly(d, apiKey, result.leadId, replyNote({ campaignName, replyText }), log);
+            const result = await linkOrCreateCloseLead(apiKey, payload, closeLeadStatusLabel(settings), log, d);
+            if (note) await createNoteQuietly(d, apiKey, result.leadId, replyNote({ campaignName, replyText }), log);
             await db.query(
                 `UPDATE contacts
                  SET close_lead_id = $2, close_contact_id = $3, close_phone = $4,
@@ -214,7 +218,7 @@ export async function syncCloseLeadForContact({
  * Reuse a Close lead that already holds this email (added by hand, or by an
  * earlier sync whose DB write failed); otherwise create one.
  */
-async function linkOrCreate(d, apiKey, payload, statusLabel, log) {
+export async function linkOrCreateCloseLead(apiKey, payload, statusLabel, log, d = defaultDeps) {
     const email = payload.contact.email;
     let existingId = null;
     if (email) {

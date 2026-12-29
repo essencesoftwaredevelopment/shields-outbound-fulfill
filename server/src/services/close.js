@@ -142,10 +142,10 @@ export async function findCloseLeadIdByEmail(apiKey, email) {
 /**
  * @param {string} apiKey
  * @param {string} leadId
- * @returns {Promise<{ id: string, contacts: Array<{ id: string, emails?: Array<{ email: string }>, phones?: Array<{ phone: string, type?: string }> }> }>}
+ * @returns {Promise<{ id: string, status_label?: string, contacts: Array<{ id: string, emails?: Array<{ email: string }>, phones?: Array<{ phone: string, type?: string }> }> }>}
  */
 export async function getCloseLead(apiKey, leadId) {
-    return closeRequest('GET', `/lead/${encodeURIComponent(leadId)}/?_fields=id,html_url,contacts`, apiKey);
+    return closeRequest('GET', `/lead/${encodeURIComponent(leadId)}/?_fields=id,html_url,status_label,contacts`, apiKey);
 }
 
 /**
