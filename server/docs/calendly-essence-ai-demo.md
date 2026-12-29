@@ -124,6 +124,15 @@ GET /api/clients/essence-retention/assessment/lead?code=1041-55eWphgNnMSb_TyR
 
 `firstName` or `domain` can be `null`.
 
+### Save quiz answers
+
+```
+POST /api/clients/essence-retention/assessment/answers
+→ 204
+```
+
+The body is `answersPayload()` from the website (`leads-api.mjs`): `sessionId`, `event`, `lead`, `email`, `answers`, `snapshot`, `details`, `test`, `at`. Each session is one row in `assessment_sessions` (migration 0093), linked to the lead by their link code, else by an exact email match. The lead's timeline shows when they started and completed it. Sessions with `test: true` are saved with `is_test` and stay off the timeline; leave them out of reports too.
+
 **Setup:** set `ASSESSMENT_LINK_SECRET` in the server's `.env` (for example from `openssl rand -hex 32`) and restart the server and the workers. Use the same value everywhere. Changing it breaks links already sent. Without it, links go to the plain page and lookups return `404`.
 
 **Putting the link in emails:** use `{{assessment_url}}` in an autoresponder prompt or follow-up template, like `{{booking_url}}`. It is filled in for essence-retention only. Emails to a colleague get the plain page, so they don't book as the lead.

@@ -9,6 +9,7 @@ import {
     isEssenceRetentionClient
 } from '../services/resendScope.js';
 import { listEventTypeAvailableTimes } from '../services/calendlyAvailability.js';
+import { recordAssessmentAnswers } from '../services/assessmentAnswers.js';
 import { bookEventInvitee } from '../services/calendlyBooking.js';
 import {
     applyLeadToBookingBody,
@@ -79,6 +80,22 @@ router.get('/clients/:clientId/assessment/lead', async (req, res) => {
         res.json(publicLead(lead));
     } catch (error) {
         sendError(res, error, 'Failed to load the lead.');
+    }
+});
+
+router.post('/clients/:clientId/assessment/answers', async (req, res) => {
+    try {
+        setNoStoreHeaders(res);
+        const scoped = await requireEssenceRetentionClient(req.params.clientId);
+        if (scoped.error) return res.status(scoped.error.status).json({ error: scoped.error.message });
+
+        await recordAssessmentAnswers(req.body, {
+            agencyId: scoped.clientRow.agency_id,
+            clientId: scoped.clientRow.id
+        });
+        res.status(204).end();
+    } catch (error) {
+        sendError(res, error, 'Failed to save the assessment answers.');
     }
 });
 
