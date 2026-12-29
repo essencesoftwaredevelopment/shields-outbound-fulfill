@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import { pool } from '../../config/db.js';
-import { calendlyDomainMatchEnabled } from '../db/agencySettings.js';
+import { calendlyDomainMatchMode } from '../db/agencySettings.js';
 import { companyEmailDomain } from '../../utils/domain.js';
 import {
     buildTimelineFingerprint,
@@ -37,22 +37,25 @@ describe('companyEmailDomain', () => {
     });
 });
 
-describe('calendlyDomainMatchEnabled', () => {
+describe('calendlyDomainMatchMode', () => {
+    const mode = (calendlyDomainMatch, clientId) => calendlyDomainMatchMode({ features: { calendlyDomainMatch } }, clientId);
     it('is off unless the client is listed', () => {
-        assert.equal(calendlyDomainMatchEnabled(null, 33), false);
-        assert.equal(calendlyDomainMatchEnabled({ features: {} }, 33), false);
-        assert.equal(calendlyDomainMatchEnabled({ features: { calendlyDomainMatch: { ids: '' } } }, 33), false);
-        assert.equal(calendlyDomainMatchEnabled({ features: { calendlyDomainMatch: { ids: '2, 33' } } }, 33), true);
-        assert.equal(calendlyDomainMatchEnabled({ features: { calendlyDomainMatch: { ids: '33' } } }, 2), false);
+        assert.equal(calendlyDomainMatchMode(null, 33), null);
+        assert.equal(mode(undefined, 33), null);
+        assert.equal(mode({ ids: '', interestedIds: '' }, 33), null);
+        assert.equal(mode({ ids: '2, 33' }, 33), 'all');
+        assert.equal(mode({ ids: '33' }, 2), null);
+        assert.equal(mode({ ids: '33', interestedIds: '2' }, 2), 'interested');
+        assert.equal(mode({ ids: '33', interestedIds: '2' }, 33), 'all');
     });
 });
 
 describe('resolveBookingContacts', () => {
-    it('uses the exact email match and never looks at the domain', async () => {
+    it('uses only the exact email match in all-leads mode', async () => {
         const calls = stubDb({ exact: [{ id: 1 }], settings: ON, byDomain: [{ id: 2 }] });
         const result = await resolveBookingContacts('lead@urmc.rochester.edu', SCOPE);
         assert.deepEqual(result, { contacts: [{ id: 1 }], matchedBy: 'email' });
-        assert.equal(calls.length, 1);
+        assert.ok(!calls.some((c) => c.sql.includes('SPLIT_PART')));
     });
 
     it('falls back to every lead at the domain for an enabled client', async () => {
@@ -97,6 +100,36 @@ describe('resolveBookingContacts', () => {
         const result = await resolveBookingContacts('colleague@urmc.rochester.edu', {});
         assert.deepEqual(result, { contacts: [], matchedBy: null });
         assert.equal(calls.length, 1);
+    });
+});
+
+describe('resolveBookingContacts, interested leads only', () => {
+    const ER = { agencyId: 'agency-1', clientId: 2 };
+    const settings = { features: { calendlyDomainMatch: { ids: '33', interestedIds: '2' } } };
+
+    it('puts a colleague\'s booking on the interested lead at the domain', async () => {
+        const calls = stubDb({ settings, byDomain: [{ id: 5 }] });
+        const result = await resolveBookingContacts('benjamin@shop.com', ER);
+        assert.deepEqual(result, { contacts: [{ id: 5 }], matchedBy: 'domain' });
+        assert.ok(calls.find((c) => c.sql.includes('SPLIT_PART')).sql.includes("'lead_interested'"));
+    });
+
+    it('also marks the interested colleague when the booker is a lead, without repeating the booker', async () => {
+        stubDb({ settings, exact: [{ id: 1 }], byDomain: [{ id: 1 }, { id: 5 }] });
+        const result = await resolveBookingContacts('benjamin@shop.com', ER);
+        assert.deepEqual(result, { contacts: [{ id: 1 }, { id: 5, matchedBy: 'domain' }], matchedBy: 'email' });
+    });
+
+    it('does not filter on interest for all-leads clients', async () => {
+        const calls = stubDb({ settings, byDomain: [{ id: 5 }] });
+        await resolveBookingContacts('a@shop.com', SCOPE);
+        assert.ok(!calls.find((c) => c.sql.includes('SPLIT_PART')).sql.includes("'lead_interested'"));
+    });
+
+    it('never matches free-mail domains', async () => {
+        const calls = stubDb({ settings, byDomain: [{ id: 5 }] });
+        assert.deepEqual(await resolveBookingContacts('ben@gmail.com', ER), { contacts: [], matchedBy: null });
+        assert.ok(!calls.some((c) => c.sql.includes('SPLIT_PART')));
     });
 });
 

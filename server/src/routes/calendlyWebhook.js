@@ -1,9 +1,10 @@
 import express from 'express';
 import { env } from '../config/env.js';
 import {
-    processCalendlyWebhook,
+    processCalendlyWebhookForClient,
     verifyCalendlySignature
 } from '../services/calendlyWebhook.js';
+import { ESSENCE_RETENTION_AGENCY_ID, ESSENCE_RETENTION_CLIENT_SLUG } from '../services/resendScope.js';
 
 const router = express.Router();
 
@@ -35,10 +36,13 @@ router.post('/', async (req, res) => {
     }
 
     try {
-        const result = await processCalendlyWebhook({
+        // This URL is only registered on Essence Retention's own Calendly account;
+        // other clients use /webhook/calendly/:agencyId/:clientSlug.
+        const result = await processCalendlyWebhookForClient({
             body,
-            deliveryId: typeof deliveryId === 'string' ? deliveryId : null,
-            pat: env.CALENDLY_PAT
+            agencyId: ESSENCE_RETENTION_AGENCY_ID,
+            clientId: ESSENCE_RETENTION_CLIENT_SLUG,
+            deliveryId: typeof deliveryId === 'string' ? deliveryId : null
         });
         return res.status(200).json({ ok: true, ...result, duration_ms: Date.now() - startMs });
     } catch (error) {

@@ -243,18 +243,22 @@ export function closeLeadsEnabled(settings, clientId = null) {
 }
 
 /**
- * Calendly same-domain matching (features.calendlyDomainMatch.ids): when a
- * booking's email matches no lead, every lead of the client at the booker's
- * company domain gets "Meeting Booked" and stops follow-ups. Explicit client
- * allowlist; blank = off for every client.
+ * Calendly same-domain matching (features.calendlyDomainMatch): which leads at
+ * the booker's company domain get "Meeting Booked" and stop follow-ups.
+ *   'interested' (client in `interestedIds`): leads who replied with interest,
+ *       whether or not the booker is a lead too.
+ *   'all' (client in `ids`): every lead, only when the booker matches no lead.
+ *   null: off. Both are explicit client allowlists; blank = nobody.
  *
  * @param {object | null} settings
  * @param {number | string | null} clientId
+ * @returns {'interested' | 'all' | null}
  */
-export function calendlyDomainMatchEnabled(settings, clientId) {
-    const ids = agencyFeaturesFromSettings(settings).calendlyDomainMatch?.ids;
-    if (!String(ids ?? '').trim()) return false;
-    return clientIdAllowed(ids, clientId);
+export function calendlyDomainMatchMode(settings, clientId) {
+    const { ids, interestedIds } = agencyFeaturesFromSettings(settings).calendlyDomainMatch || {};
+    const listed = (value) => !!String(value ?? '').trim() && clientIdAllowed(value, clientId);
+    if (listed(interestedIds)) return 'interested';
+    return listed(ids) ? 'all' : null;
 }
 
 function enrowClientAllowed(features, clientId) {

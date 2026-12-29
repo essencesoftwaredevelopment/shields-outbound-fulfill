@@ -5,7 +5,7 @@ import { getOrCreateClient } from '../services/db/queries.js';
 import { notifyEssenceAiDemoBooked } from './discoveryCallResend.js';
 import { applyCalendlyNoShow } from './db/funnelInputs.js';
 import { resolveCaseStudyIndustry } from './discoveryCallCaseStudy.js';
-import { getAgencySettings, calendlyDomainMatchEnabled } from './db/agencySettings.js';
+import { getAgencySettings, calendlyDomainMatchMode } from './db/agencySettings.js';
 import { companyEmailDomain } from '../utils/domain.js';
 import {
     ESSENCE_RETENTION_AGENCY_ID,
@@ -194,9 +194,11 @@ async function findContactByEmail(email, { agencyId = null, clientId = null } = 
 
 /**
  * Leads of one client whose email is at the booker's company domain, most
- * recently contacted first. Free-mail domains never match.
+ * recently contacted first. Free-mail domains never match. With
+ * `interestedOnly`, only leads who replied with interest. The LIKE is there for
+ * the trigram index; without it this scans every contact of the client.
  */
-async function findContactsByEmailDomain(email, { clientId }) {
+async function findContactsByEmailDomain(email, { clientId, interestedOnly = false }) {
     const domain = companyEmailDomain(email);
     if (!domain || !clientId) return [];
     const result = await pool.query(
@@ -207,7 +209,12 @@ async function findContactsByEmailDomain(email, { clientId }) {
          LEFT JOIN companies co ON co.id = c.company_id
          LEFT JOIN contact_insights ci ON ci.contact_id = c.id
          WHERE c.client_id = $1
+           AND LOWER(c.email) LIKE '%@' || $2
            AND LOWER(SPLIT_PART(c.email, '@', 2)) = $2
+           ${interestedOnly ? `AND EXISTS (
+               SELECT 1 FROM contact_instantly_events e
+               WHERE e.contact_id = c.id AND e.event_type = 'lead_interested'
+           )` : ''}
          ORDER BY c.last_contacted_at DESC NULLS LAST, c.updated_at DESC
          LIMIT $3`,
         [clientId, domain, DOMAIN_MATCH_MAX_CONTACTS]
@@ -256,24 +263,38 @@ async function findContactsForwardedTo(email, { agencyId, clientId = null }) {
 /**
  * Contacts a booking belongs to: the lead with the booker's email, else any
  * lead who referred us to the booker (we forwarded their thread to them), else
- * (for clients with features.calendlyDomainMatch) every lead at the booker's
- * company domain. Same-domain matching needs a known client, so only the
- * per-client webhook URL uses it.
+ * (for clients in features.calendlyDomainMatch.ids) every lead at the booker's
+ * company domain.
+ *
+ * Clients in calendlyDomainMatch.interestedIds instead get the interested leads
+ * at that domain, on top of an exact or forward match, so a colleague's booking
+ * always stops follow-ups to the person who replied. `contacts[0]` is the lead
+ * the booking itself is stored on.
  */
 async function resolveBookingContacts(email, scope = {}) {
     const contact = await findContactByEmail(email, scope);
-    if (contact) return { contacts: [contact], matchedBy: 'email' };
-    if (email && scope.agencyId) {
-        const referrers = await findContactsForwardedTo(email, scope);
-        if (referrers.length) return { contacts: referrers, matchedBy: 'forward' };
+    let contacts = contact ? [contact] : [];
+    let matchedBy = contact ? 'email' : null;
+    if (!contact && email && scope.agencyId) {
+        contacts = await findContactsForwardedTo(email, scope);
+        if (contacts.length) matchedBy = 'forward';
     }
     if (!email || !scope.agencyId || !scope.clientId || !companyEmailDomain(email)) {
-        return { contacts: [], matchedBy: null };
+        return { contacts, matchedBy };
     }
-    const settings = await getAgencySettings(scope.agencyId);
-    if (!calendlyDomainMatchEnabled(settings, scope.clientId)) return { contacts: [], matchedBy: null };
-    const contacts = await findContactsByEmailDomain(email, scope);
-    return { contacts, matchedBy: contacts.length ? 'domain' : null };
+
+    const mode = calendlyDomainMatchMode(await getAgencySettings(scope.agencyId), scope.clientId);
+    if (!mode || (mode === 'all' && matchedBy)) return { contacts, matchedBy };
+    const matchedIds = new Set(contacts.map((c) => c.id));
+    const colleagues = (await findContactsByEmailDomain(email, {
+        clientId: scope.clientId,
+        interestedOnly: mode === 'interested'
+    })).filter((c) => !matchedIds.has(c.id));
+    if (!matchedBy) return { contacts: colleagues, matchedBy: colleagues.length ? 'domain' : null };
+    return {
+        contacts: [...contacts, ...colleagues.map((c) => ({ ...c, matchedBy: 'domain' }))],
+        matchedBy
+    };
 }
 
 async function findEssenceRetentionContactByEmail(email) {
@@ -707,9 +728,6 @@ export async function processCalendlyWebhook({
 
     const { contacts: matchedContacts, matchedBy } = await resolveBookingContacts(email, scope);
     const contact = matchedContacts[0] || null;
-    // Booked by someone other than the lead: a colleague at their domain, or the
-    // person they referred us to. One booking can then sit on several leads.
-    const sameDomain = matchedBy === 'domain' || matchedBy === 'forward';
     let timelineAdded = false;
     let campaign = null;
 
@@ -721,6 +739,10 @@ export async function processCalendlyWebhook({
         enrichedInvitee
     });
     for (const matched of matchedContacts) {
+        const leadMatchedBy = matched.matchedBy || matchedBy;
+        // Booked by someone other than this lead: a colleague at their domain, or
+        // the person they referred us to. One booking can then sit on several leads.
+        const sameDomain = leadMatchedBy !== 'email';
         const matchedCampaign = await resolveLatestCampaignForContact(matched.id, { at: eventTimestamp });
         if (matched === contact) campaign = matchedCampaign;
         const fingerprint = buildTimelineFingerprint({
@@ -735,11 +757,11 @@ export async function processCalendlyWebhook({
             eventName,
             timelineEventType,
             sameDomainEmail: sameDomain ? email : null,
-            relation: matchedBy === 'forward' ? 'whom they referred us to' : 'same organization'
+            relation: leadMatchedBy === 'forward' ? 'whom they referred us to' : 'same organization'
         });
         const storedPayload = {
             calendly_event: eventType,
-            matched_by: matchedBy,
+            matched_by: leadMatchedBy,
             booked_by_email: email,
             invitee_uri: inviteeUri,
             scheduled_event_uri: scheduledEventUri,
@@ -889,7 +911,7 @@ export async function recordLinkedBookingTimeline({ booking, contact }) {
 }
 
 /**
- * Legacy per-client webhook handler — scopes contact lookup to agency + client.
+ * Webhook handler for a known client — scopes contact lookup to agency + client.
  */
 export async function processCalendlyWebhookForClient({ body, agencyId, clientId, deliveryId = null }) {
     const sqlClientId = await getOrCreateClient(agencyId, clientId);
