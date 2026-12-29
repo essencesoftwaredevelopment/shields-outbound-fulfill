@@ -7,6 +7,7 @@ import { applyCalendlyNoShow } from './db/funnelInputs.js';
 import { resolveCaseStudyIndustry } from './discoveryCallCaseStudy.js';
 import { getAgencySettings, calendlyDomainMatchMode } from './db/agencySettings.js';
 import { companyEmailDomain } from '../utils/domain.js';
+import { syncCloseBooking } from './closeBookingSync.js';
 import {
     ESSENCE_RETENTION_AGENCY_ID,
     ESSENCE_RETENTION_CLIENT_SLUG
@@ -845,6 +846,25 @@ export async function processCalendlyWebhook({
         }
     }
 
+    // Last, so a slow Close never delays the booking itself. Never throws.
+    let close = null;
+    if (eventType === 'invitee.created' && scope.agencyId && scope.clientId) {
+        close = await syncCloseBooking({
+            agencyId: scope.agencyId,
+            clientId: scope.clientId,
+            contact,
+            booking: {
+                email,
+                name: inviteeName,
+                eventName,
+                startTime: scheduledEvent?.start_time || null,
+                timezone,
+                location,
+                answers: questionsAndAnswers
+            }
+        });
+    }
+
     const result = {
         ...logBase,
         success: true,
@@ -855,6 +875,7 @@ export async function processCalendlyWebhook({
         timeline_added: timelineAdded,
         booking_status: bookingStatus,
         resend: resendNotify,
+        close,
         duration_ms: Date.now() - startMs
     };
 
