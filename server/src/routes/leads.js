@@ -10,6 +10,7 @@
  * No Firestore lead storage.
  */
 
+import { ASSESSMENT_TIMELINE_SQL } from '../services/assessmentAnswers.js';
 import crypto from 'crypto';
 import express from 'express';
 import multer from 'multer';
@@ -4170,6 +4171,9 @@ router.get('/leads/:contactId/events', verifyFirebaseToken, async (req, res) => 
                 WHERE cic.contact_id = $1
                 AND c.agency_id = $2
                 AND cic.added_at IS NOT NULL
+
+                UNION ALL
+                ${ASSESSMENT_TIMELINE_SQL}
             )
             SELECT
                 id,
