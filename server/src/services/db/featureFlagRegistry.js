@@ -83,9 +83,10 @@ export const FEATURE_FLAGS = [
         group: 'product',
         type: 'object',
         label: 'Calendly same-domain bookings',
-        description: 'For these client IDs (comma-separated), a Calendly booking whose email matches no lead counts as "Meeting Booked" for every lead at the booker\'s company domain, which stops their follow-ups. Personal email domains (gmail.com etc.) never match. Only for bookings on the per-client Calendly webhook URL. Leave blank to turn it off.',
+        description: 'What happens when a colleague of a lead books a Calendly call. "Interested leads": every lead at the booker\'s company domain who replied with interest counts as "Meeting Booked", which stops their follow-ups. "All leads": every lead at that domain does, but only when the booker is not a lead. Enter client IDs, comma-separated; blank is off. Personal email domains (gmail.com etc.) never match.',
         fields: [
-            { key: 'ids', type: 'string', label: 'Client IDs', placeholder: 'off' }
+            { key: 'interestedIds', type: 'string', label: 'Interested leads (client IDs)', placeholder: 'off' },
+            { key: 'ids', type: 'string', label: 'All leads (client IDs)', placeholder: 'off' }
         ]
     },
     {
