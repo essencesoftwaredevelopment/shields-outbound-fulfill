@@ -461,6 +461,33 @@ function ResearchPanel({ brief, completedAt, researching }: ResearchPanelProps) 
     );
 }
 
+type ArchiveOutcome = "bad_fit" | "wrong_person" | "not_interested" | "follow_up" | "none";
+
+const ARCHIVE_OPTIONS: { value: ArchiveOutcome; label: string; hint: string }[] = [
+    { value: "bad_fit", label: "Bad fit", hint: "Sets Bad Fit in Instantly and stops follow-ups." },
+    { value: "wrong_person", label: "Wrong person", hint: "Sets Wrong Person in Instantly and stops follow-ups." },
+    { value: "not_interested", label: "Not interested", hint: "Sets Not Interested in Instantly and stops follow-ups." },
+    { value: "follow_up", label: "Follow up later", hint: "Brings this draft back for review on the date you pick." },
+    { value: "none", label: "Just archive", hint: "Leaves the lead's status as it is." },
+];
+
+/** YYYY-MM-DD in the reviewer's own time zone, `days` from today. */
+function localDateInDays(days: number): string {
+    const date = new Date();
+    date.setDate(date.getDate() + days);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/** 9:00 local time on that day. */
+function resurfaceTime(day: string): Date {
+    return new Date(`${day}T09:00:00`);
+}
+
+function formatResurfaceDay(day: string): string {
+    return resurfaceTime(day).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+}
+
 export default function InterestedAutoResponderReviewPage() {
     const params = useParams();
     const token = String(params?.token || "");
@@ -474,6 +501,9 @@ export default function InterestedAutoResponderReviewPage() {
     const [addingToClose, setAddingToClose] = useState(false);
     const [archived, setArchived] = useState(false);
     const [archiveModalOpen, setArchiveModalOpen] = useState(false);
+    const [archiveOutcome, setArchiveOutcome] = useState<ArchiveOutcome | null>(null);
+    const [resurfaceDay, setResurfaceDay] = useState("");
+    const [archiveError, setArchiveError] = useState<string | null>(null);
     const [regenerateModalOpen, setRegenerateModalOpen] = useState(false);
     const [regenerateInstructions, setRegenerateInstructions] = useState("");
     const [error, setError] = useState<string | null>(null);
@@ -962,17 +992,45 @@ export default function InterestedAutoResponderReviewPage() {
         }
     };
 
+    const openArchiveModal = () => {
+        setArchiveOutcome(null);
+        setResurfaceDay(localDateInDays(7));
+        setArchiveError(null);
+        setArchiveModalOpen(true);
+    };
+
     const handleArchiveDraft = async () => {
+        if (!archiveOutcome) return;
         setArchiving(true);
-        setError(null);
+        setArchiveError(null);
         try {
             if (saveTimerRef.current) {
                 clearTimeout(saveTimerRef.current);
                 saveTimerRef.current = null;
             }
+            // The draft comes back as last edited, so save any typing the timer hadn't sent yet.
+            if (archiveOutcome === "follow_up" && renderedText.trim() && renderedText !== lastSavedTextRef.current) {
+                const saved = await fetch(
+                    `${getPipelineBaseUrl()}/api/interested-autoresponder/review/${encodeURIComponent(token)}`,
+                    {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ renderedText }),
+                    }
+                );
+                if (!saved.ok) throw new Error("Your latest edits could not be saved. Try again.");
+                lastSavedTextRef.current = renderedText;
+            }
             const response = await fetch(
-                `${getPipelineBaseUrl()}/api/interested-autoresponder/review/${encodeURIComponent(token)}`,
-                { method: "DELETE" }
+                `${getPipelineBaseUrl()}/api/interested-autoresponder/review/${encodeURIComponent(token)}/archive`,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        outcome: archiveOutcome,
+                        resurfaceAt: archiveOutcome === "follow_up" ? resurfaceTime(resurfaceDay).toISOString() : null,
+                    }),
+                }
             );
             const data = await response.json().catch(() => ({}));
             if (!response.ok) {
@@ -982,7 +1040,7 @@ export default function InterestedAutoResponderReviewPage() {
             setArchiveModalOpen(false);
             setDraft(null);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to archive draft");
+            setArchiveError(err instanceof Error ? err.message : "Failed to archive draft");
         } finally {
             setArchiving(false);
         }
@@ -1078,11 +1136,51 @@ export default function InterestedAutoResponderReviewPage() {
                         <div className="modal__header">
                             <div>
                                 <p className="eyebrow eyebrow--muted">Interested Auto-Responder</p>
-                                <h2 id="archive-draft-title" className="modal__title">Archive draft?</h2>
+                                <h2 id="archive-draft-title" className="modal__title">Archive draft</h2>
                                 <p className="modal__description">
-                                    This cancels the draft and invalidates this review link. You will not be able to send this reply from here.
+                                    What should happen with {draft?.leadEmail || "this lead"}?
                                 </p>
                             </div>
+                        </div>
+                        <div className="modal__body">
+                            <div className="ar-archive" role="radiogroup" aria-labelledby="archive-draft-title">
+                                {ARCHIVE_OPTIONS.map((option) => (
+                                    <label
+                                        key={option.value}
+                                        className={`ar-archive__option${archiveOutcome === option.value ? " is-selected" : ""}`}
+                                    >
+                                        <input
+                                            type="radio"
+                                            name="archive-outcome"
+                                            value={option.value}
+                                            checked={archiveOutcome === option.value}
+                                            onChange={() => setArchiveOutcome(option.value)}
+                                            disabled={archiving}
+                                        />
+                                        <span>
+                                            <span className="ar-archive__label">{option.label}</span>
+                                            <span className="ar-archive__hint">{option.hint}</span>
+                                        </span>
+                                    </label>
+                                ))}
+                            </div>
+                            {archiveOutcome === "follow_up" && (
+                                <label className="label">
+                                    Follow-up date
+                                    <input
+                                        type="date"
+                                        className="input"
+                                        value={resurfaceDay}
+                                        min={localDateInDays(1)}
+                                        max={localDateInDays(365)}
+                                        onChange={(e) => setResurfaceDay(e.target.value)}
+                                        disabled={archiving}
+                                    />
+                                </label>
+                            )}
+                            {archiveError && (
+                                <div className="ar-notice ar-notice--error" role="alert">{archiveError}</div>
+                            )}
                         </div>
                         <div className="modal__actions">
                             <button
@@ -1095,11 +1193,11 @@ export default function InterestedAutoResponderReviewPage() {
                             </button>
                             <button
                                 type="button"
-                                className="destructive-button"
+                                className={archiveOutcome === "follow_up" ? "primary-button" : "destructive-button"}
                                 onClick={handleArchiveDraft}
-                                disabled={archiving}
+                                disabled={archiving || !archiveOutcome || (archiveOutcome === "follow_up" && !resurfaceDay)}
                             >
-                                {archiving ? "Archiving…" : "Archive draft"}
+                                {archiving ? "Saving…" : archiveOutcome === "follow_up" ? "Schedule follow-up" : "Archive draft"}
                             </button>
                         </div>
                     </div>
@@ -1247,7 +1345,11 @@ export default function InterestedAutoResponderReviewPage() {
                     <div className="ar-notice ar-notice--error" role="alert">{error}</div>
                 ) : archived ? (
                     <div className="ar-notice ar-notice--muted">
-                        This draft has been archived and is no longer available.
+                        {archiveOutcome === "follow_up"
+                            ? `This draft will be back in your review list on ${formatResurfaceDay(resurfaceDay)}.`
+                            : `Draft archived.${archiveOutcome && archiveOutcome !== "none"
+                                ? ` The lead is marked "${ARCHIVE_OPTIONS.find((o) => o.value === archiveOutcome)?.label}" in Instantly.`
+                                : ""}`}
                     </div>
                 ) : draft ? (
                     <div className={`ar-layout${showResearch ? " ar-layout--with-aside" : ""}`}>
@@ -1406,7 +1508,7 @@ export default function InterestedAutoResponderReviewPage() {
                                     <button
                                         type="button"
                                         className="destructive-button"
-                                        onClick={() => setArchiveModalOpen(true)}
+                                        onClick={openArchiveModal}
                                         disabled={actionsBusy}
                                     >
                                         Archive draft

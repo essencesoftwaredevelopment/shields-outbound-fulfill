@@ -11,7 +11,6 @@
  */
 
 import { ASSESSMENT_TIMELINE_SQL } from '../services/assessmentAnswers.js';
-import crypto from 'crypto';
 import express from 'express';
 import multer from 'multer';
 import { parse as csvParse } from 'csv-parse';
@@ -41,10 +40,7 @@ import { INTERACTIVE_STATEMENT_TIMEOUT_MS, queryWithStatementTimeout, requestAbo
 import { batchDetectKlaviyo } from '../services/detectKlaviyo.js';
 import { normalizeDomain } from '../utils/domain.js';
 import { SIGNAL_TYPES } from '../services/shoppingAudit/constants.js';
-import {
-    mapInterestStatusToEventType,
-    updateInstantlyLeadInterestStatus
-} from '../services/instantlyState.js';
+import { setLeadInterestStatus } from '../services/leadInterestStatus.js';
 import {
     LEAD_REPLY_IMAGE_MAX_BYTES,
     LEAD_REPLY_IMAGE_MIME_TYPES,
@@ -4287,83 +4283,19 @@ router.post('/leads/:contactId/instantly-interest-status', verifyFirebaseToken, 
             return res.status(400).json({ error: 'Lead has no email address.' });
         }
 
-        await updateInstantlyLeadInterestStatus(instantlyKey, {
-            campaignId: membership.instantly_campaign_id,
-            leadEmail,
-            interestValue
-        });
-
-        const mappedEventType = mapInterestStatusToEventType(interestValue);
-        // Never write "Warm Follow Up" as event_type — that re-enrolls follow-ups.
-        const eventType = mappedEventType || 'interest_status_set';
         const interestStatusLabel = label;
-        const eventTimestamp = new Date().toISOString();
-        const fingerprint = crypto
-            .createHash('sha256')
-            .update([
-                'manual_interest_status',
-                String(contactId),
-                String(membership.campaign_id),
-                String(interestValue),
-                eventTimestamp
-            ].join('|'))
-            .digest('hex');
-
-        const payload = {
-            event_type: eventType,
-            source: 'manual',
-            interest_value: interestValue,
-            label,
-            interest_status_label: interestStatusLabel,
-            previous_interest_status: null,
-            next_interest_status: interestValue
-        };
-
-        const insertEventResult = await pool.query(
-            `INSERT INTO contact_instantly_events (
-                agency_id, client_id, contact_id, campaign_id, instantly_campaign_id, instantly_lead_id,
-                event_type, lead_email, message_text, event_timestamp, fingerprint, source, payload
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'manual', $12::jsonb)
-            ON CONFLICT (source, fingerprint) DO NOTHING
-            RETURNING id, event_type, campaign_id, instantly_campaign_id, lead_email,
-                      message_text, event_timestamp, source, payload, created_at`,
-            [
-                agencyId,
-                clientRow.id,
-                contactId,
-                membership.campaign_id,
-                membership.instantly_campaign_id,
-                membership.instantly_lead_id || null,
-                eventType,
-                leadEmail,
-                label,
-                eventTimestamp,
-                fingerprint,
-                JSON.stringify(payload)
-            ]
-        );
-
-        await pool.query(
-            `UPDATE contact_instantly_campaigns
-             SET interest_status = $3,
-                 interest_status_label = $4,
-                 timestamp_last_interest_change = $5::timestamptz,
-                 last_event_type = $6,
-                 last_synced_at = NOW()
-             WHERE contact_id = $1
-               AND campaign_id = $2`,
-            [
-                contactId,
-                membership.campaign_id,
-                interestValue,
-                interestStatusLabel,
-                eventTimestamp,
-                eventType
-            ]
-        );
-
-        const eventRow = insertEventResult.rows[0] || null;
+        const { eventType, event: eventRow } = await setLeadInterestStatus({
+            apiKey: instantlyKey,
+            agencyId,
+            clientId: clientRow.id,
+            contactId,
+            campaignId: membership.campaign_id,
+            instantlyCampaignId: membership.instantly_campaign_id,
+            instantlyLeadId: membership.instantly_lead_id,
+            leadEmail,
+            interestValue,
+            label
+        });
 
         // Marking a lead Interested by hand carries the same intent as Instantly's
         // lead_interested webhook, so draft a reply here too. Without this, a lead

@@ -41,6 +41,7 @@ import { startInstantlyCleanupSweep } from './services/instantlyCleanup.js';
 import { startInstantlyPollReconcileSweep } from './services/instantlyPollReconcile.js';
 import { startInstantlyRefillSweep } from './services/instantlyRefill.js';
 import { startPreCallReminderSweep } from './services/preCallReminders.js';
+import { startDraftResurfaceSweep } from './services/draftResurface.js';
 import { warmSendingRunways } from './services/sendingRunway.js';
 
 const app = express();
@@ -142,6 +143,7 @@ let stopInstantlyCleanupSweep = () => {};
 let stopInstantlyPollReconcileSweep = () => {};
 let stopInstantlyRefillSweep = () => {};
 let stopPreCallReminderSweep = () => {};
+let stopDraftResurfaceSweep = () => {};
 
 const server = app.listen(PORT, async () => {
     if (env.DB_WRITE_FREEZE) {
@@ -159,6 +161,7 @@ const server = app.listen(PORT, async () => {
     stopInstantlyPollReconcileSweep = startInstantlyPollReconcileSweep();
     stopInstantlyRefillSweep = startInstantlyRefillSweep();
     stopPreCallReminderSweep = startPreCallReminderSweep();
+    stopDraftResurfaceSweep = startDraftResurfaceSweep();
     // Warm the sending-runway cache so the first Metrics/Analytics view after a
     // deploy doesn't wait on Instantly. Production only: local dev shares the DB.
     if (process.env.NODE_ENV === 'production') {
@@ -209,6 +212,7 @@ async function gracefulShutdown(signal) {
     stopInstantlyPollReconcileSweep();
     stopInstantlyRefillSweep();
     stopPreCallReminderSweep();
+    stopDraftResurfaceSweep();
 
     try {
         const cancelled = await cancelActiveJobsOnShutdown('Interrupted (server shutdown)');

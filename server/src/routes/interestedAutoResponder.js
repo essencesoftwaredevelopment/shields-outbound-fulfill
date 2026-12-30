@@ -11,7 +11,7 @@ import {
     sendInterestedAutoResponderDraftByToken,
     addInterestedAutoResponderLeadToCloseByToken,
     updateInterestedAutoResponderDraftTextByToken,
-    cancelInterestedAutoResponderDraftByToken,
+    archiveInterestedAutoResponderDraftByToken,
     regenerateInterestedAutoResponderDraftByToken,
     cancelStalePendingReviewDraftsForClient,
     createInterestedAutoResponderDraftFromEvent,
@@ -534,13 +534,32 @@ router.post('/interested-autoresponder/review/:token/regenerate', async (req, re
     }
 });
 
+// Body: { outcome: bad_fit | wrong_person | not_interested | follow_up | none, resurfaceAt?: ISO time (follow_up) }
+router.post('/interested-autoresponder/review/:token/archive', async (req, res) => {
+    try {
+        setNoStoreHeaders(res);
+        const result = await archiveInterestedAutoResponderDraftByToken({
+            token: String(req.params.token || ''),
+            outcome: req.body?.outcome,
+            resurfaceAt: req.body?.resurfaceAt
+        });
+        res.json(result);
+    } catch (error) {
+        const statusCode = Number(error?.statusCode || 500);
+        if (statusCode >= 500) console.error('POST interested autoresponder archive error:', error);
+        res.status(statusCode).json({ error: error?.message || 'Failed to archive review draft.' });
+    }
+});
+
+// Older review pages still archive with DELETE.
 router.delete('/interested-autoresponder/review/:token', async (req, res) => {
     try {
         setNoStoreHeaders(res);
-        const result = await cancelInterestedAutoResponderDraftByToken({
-            token: String(req.params.token || '')
+        const result = await archiveInterestedAutoResponderDraftByToken({
+            token: String(req.params.token || ''),
+            outcome: 'none'
         });
-        res.json(result);
+        res.json({ cancelled: true, id: result.id });
     } catch (error) {
         const statusCode = Number(error?.statusCode || 500);
         res.status(statusCode).json({ error: error?.message || 'Failed to archive review draft.' });
@@ -557,7 +576,7 @@ router.get('/clients/:clientId/interested-autoresponder/drafts/pending-review', 
 
         const result = await pool.query(
             `SELECT d.id, d.lead_email, d.eaccount, d.thread_subject, d.rendered_text,
-                    d.review_token, d.status, d.research_step, d.created_at, d.updated_at,
+                    d.review_token, d.status, d.research_step, d.resurface_at, d.created_at, d.updated_at,
                     ic.name AS campaign_name,
                     cic.interest_status,
                     cic.interest_status_label,
@@ -567,12 +586,12 @@ router.get('/clients/:clientId/interested-autoresponder/drafts/pending-review', 
              INNER JOIN contact_instantly_campaigns cic
                  ON cic.contact_id = d.contact_id
                  AND cic.campaign_id = d.campaign_id
-                 AND cic.active = TRUE
+                 AND (cic.active = TRUE OR d.resurface_at IS NOT NULL)
              INNER JOIN clients cl ON cl.id = d.client_id
              WHERE d.client_id = $1
                AND d.status IN ('pending_review', 'researching')
                AND ${draftStillWantedSql('$2')}
-             ORDER BY d.created_at DESC
+             ORDER BY COALESCE(d.resurface_at, d.created_at) DESC
              LIMIT 50`,
             [clientRow.id, INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES]
         );

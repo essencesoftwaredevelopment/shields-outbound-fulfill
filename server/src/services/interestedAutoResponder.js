@@ -30,6 +30,7 @@ import { getClientRowById, resolveClientRow } from './db/queries.js';
 import {
     fetchThreadReplyMetadata,
     persistWarmFollowUpAnchorFromAutoresponder,
+    removeContactFromWarmFollowUps,
     resolveTemplateVars,
     renderTemplate
 } from './followUpSender.js';
@@ -38,7 +39,9 @@ import {
     resolveWarmFollowUpStatusConfig
 } from './warmFollowUpStatus.js';
 import { backfillLatestInboundThread } from './instantlyPollReconcile.js';
-import { buildInstantlyForwardPayload, sendInstantlyForward } from './instantlyState.js';
+import { buildInstantlyForwardPayload, listInstantlyLeadLabels, sendInstantlyForward } from './instantlyState.js';
+import { badFitStatusesFromLabels } from './instantlyCleanup.js';
+import { setLeadInterestStatus } from './leadInterestStatus.js';
 import {
     decideDraftDelivery,
     deliveryPromptBlock,
@@ -47,7 +50,7 @@ import {
 import { pinAssessmentLinks, unsignAssessmentLinks } from './assessmentLinks.js';
 
 const DEFAULT_MODEL = String(process.env.INTERESTED_AUTORESPONDER_MODEL || 'gpt-5.5').trim() || 'gpt-5.5';
-const REVIEW_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const REVIEW_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long the inline review alert waits on a still-running phone lookup. */
 const PHONE_NTFY_GRACE_MS = 15_000;
 /** Extra wait for the Close lead once the phone lookup has settled. */
@@ -88,6 +91,8 @@ const VULCAN_AUDIT_POLL_INTERVAL_MS = Math.max(
 );
 
 const OPEN_DRAFT_STATUSES = ['pending_review', 'blocked_missing_thread', 'researching'];
+/** Open, or waiting to come back: replaced by a newer draft, dropped when the lead is no longer interested. */
+const REPLACEABLE_DRAFT_STATUSES = [...OPEN_DRAFT_STATUSES, 'snoozed'];
 const MAX_REGENERATE_INSTRUCTIONS_LENGTH = 4000;
 const INSTANTLY_API_BASE_URL = 'https://api.instantly.ai';
 const INSTANTLY_REQUEST_TIMEOUT_MS = 30_000;
@@ -125,7 +130,8 @@ export function isInConversationStatus(interestStatus, warmFollowUpValue = null)
  * Expects aliases d (draft), cic (contact_instantly_campaigns) and cl (clients).
  *
  * A warm follow-up status set after the draft was created means someone already
- * answered the lead, so that draft is no longer wanted.
+ * answered the lead, so that draft is no longer wanted. A draft snoozed for later
+ * only needs the lead to still be interested: other events pile up while it waits.
  */
 export function draftStillWantedSql(lastEventTypesParam) {
     const warmTypes = WARM_LABEL_LAST_EVENT_TYPES.map((type) => `'${type}'`).join(', ');
@@ -137,6 +143,7 @@ export function draftStillWantedSql(lastEventTypesParam) {
                 OR LOWER(cic.last_event_type) = ANY(${lastEventTypesParam}::text[])
             )
         )
+        OR (d.resurface_at IS NOT NULL AND COALESCE(cic.interest_status, -999) = 1)
         OR (
             COALESCE(cic.interest_status = cl.warm_follow_up_interest_value, FALSE)
             AND COALESCE(cic.timestamp_last_interest_change <= d.created_at, TRUE)
@@ -759,7 +766,7 @@ async function cancelSupersededOpenDrafts(db, contactId, campaignId) {
            AND campaign_id = $2
            AND status = ANY($3::text[])
          RETURNING id`,
-        [contactId, campaignId, OPEN_DRAFT_STATUSES]
+        [contactId, campaignId, REPLACEABLE_DRAFT_STATUSES]
     );
     return result.rows.map((row) => row.id);
 }
@@ -779,7 +786,7 @@ export async function cancelNonInterestedAutoResponderDrafts(db, contactId, camp
            AND cl.id = d.client_id
            AND NOT ${draftStillWantedSql('$4')}
          RETURNING d.id`,
-        [contactId, campaignId, OPEN_DRAFT_STATUSES, INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES]
+        [contactId, campaignId, REPLACEABLE_DRAFT_STATUSES, INTERESTED_PENDING_REVIEW_LAST_EVENT_TYPES]
     );
     return result.rows.map((row) => row.id);
 }
@@ -1422,12 +1429,12 @@ export async function sendNtfyPhoneFoundNotification(topic, { leadEmail, phone, 
     return { notified: true };
 }
 
-export async function sendNtfyNotification(topic, { leadEmail, campaignName, reviewUrl, isFollowUp = false, phone = null, closeUrl = null }) {
+export async function sendNtfyNotification(topic, { leadEmail, campaignName, reviewUrl, isFollowUp = false, isResurfaced = false, phone = null, closeUrl = null }) {
     if (!topic) return { notified: false, reason: 'missing_topic' };
 
-    const titlePrefix = isFollowUp
-        ? 'New Response Follow-up Review'
-        : 'Interested lead reply review';
+    const titlePrefix = isResurfaced
+        ? 'Follow up today'
+        : (isFollowUp ? 'New Response Follow-up Review' : 'Interested lead reply review');
 
     const response = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
         method: 'POST',
@@ -1444,6 +1451,7 @@ export async function sendNtfyNotification(topic, { leadEmail, campaignName, rev
             phone?.number ? `Phone: ${formatPhoneLine(phone)}` : null,
             closeUrl ? `Close: ${closeUrl}` : null,
             isFollowUp ? 'Type: Post-autoresponder follow-up' : null,
+            isResurfaced ? 'Type: Draft you scheduled for today' : null,
             `Review URL: ${reviewUrl}`
         ].filter(Boolean).join('\n')
     });
@@ -1864,6 +1872,13 @@ async function hasSentAutoresponderBeforeReplyEvent(db, contactId, campaignId, r
               AND d.status = 'sent'
               AND d.sent_at IS NOT NULL
               AND d.sent_at < reply.event_timestamp
+         ) OR EXISTS (
+            -- Scheduled for later, but the lead wrote again before the date.
+            SELECT 1
+            FROM interested_autoresponder_drafts d
+            WHERE d.contact_id = $1
+              AND d.campaign_id = $2
+              AND d.status = 'snoozed'
          ) AS has_prior_autoresponder`,
         [contactId, campaignId, replyEventId]
     );
@@ -2076,7 +2091,8 @@ async function insertDraftRow(db, draft) {
 }
 
 /**
- * Whether the lead's latest reply already has its own draft: open, sent or dismissed.
+ * Whether the lead's latest reply already has its own draft: open, sent, dismissed,
+ * archived or scheduled for later.
  * Instantly can mark a lead interested minutes after the reply we drafted for, and
  * that must not replace the draft or answer the same message twice. Failed and
  * blocked drafts don't count, so the event can still retry those. Marking a lead
@@ -2087,15 +2103,27 @@ async function latestReplyAlreadyDrafted(db, contactId, campaignId, interestEven
         `SELECT EXISTS (
             SELECT 1
             FROM interested_autoresponder_drafts d
-            WHERE d.source_event_id = latest_reply.id
-              AND (
-                  d.status IN ('pending_review', 'researching', 'sent')
-                  OR (d.status = 'cancelled' AND d.blocked_reason = 'dismissed')
+            WHERE (
+                  d.source_event_id = latest_reply.id
+                  AND (
+                      d.status IN ('pending_review', 'researching', 'sent')
+                      OR (d.status = 'cancelled' AND d.blocked_reason = 'dismissed')
+                  )
+              )
+              OR (
+                  -- Put away by hand after this reply, whichever event started the draft.
+                  d.contact_id = $1
+                  AND d.campaign_id = $2
+                  AND d.created_at >= latest_reply.event_timestamp
+                  AND (
+                      d.status = 'snoozed'
+                      OR (d.status = 'cancelled' AND d.blocked_reason = 'archived')
+                  )
               )
          ) AS latest_reply_drafted
          FROM contact_instantly_events interest
          JOIN LATERAL (
-            SELECT r.id
+            SELECT r.id, r.event_timestamp
             FROM contact_instantly_events r
             WHERE r.contact_id = $1
               AND r.campaign_id = $2
@@ -2730,6 +2758,12 @@ function serializeReviewDraft(draft) {
 
 export async function getInterestedAutoResponderDraftByToken(token) {
     const draft = await loadDraftByReviewToken(token);
+    if (draft.status === 'snoozed') {
+        const day = new Date(draft.resurface_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+        const error = new Error(`This draft is scheduled to come back for review on ${day}.`);
+        error.statusCode = 409;
+        throw error;
+    }
     if (draft.status !== 'pending_review' && draft.status !== 'researching') {
         const error = new Error('Review draft is no longer available.');
         error.statusCode = 409;
@@ -3087,18 +3121,115 @@ export async function sendInterestedAutoResponderDraftByToken({ token, recipient
     }
 }
 
-export async function cancelInterestedAutoResponderDraftByToken({ token }) {
+/** What the reviewer can decide when archiving. 'none' leaves the lead's status alone. */
+export const ARCHIVE_OUTCOMES = ['bad_fit', 'wrong_person', 'not_interested', 'follow_up', 'none'];
+const MAX_SNOOZE_MS = 366 * 24 * 60 * 60 * 1000;
+
+function httpError(statusCode, message) {
+    return Object.assign(new Error(message), { statusCode });
+}
+
+/** Checks the archive choice. Throws a 400 a person can act on. */
+export function parseArchiveRequest({ outcome, resurfaceAt }, now = Date.now()) {
+    if (!ARCHIVE_OUTCOMES.includes(outcome)) throw httpError(400, 'Choose what to do with this lead.');
+    if (outcome !== 'follow_up') return { outcome, resurfaceAt: null };
+    const at = new Date(resurfaceAt || NaN).getTime();
+    if (!Number.isFinite(at)) throw httpError(400, 'Pick a follow-up date.');
+    if (at <= now) throw httpError(400, 'The follow-up date must be in the future.');
+    if (at - now > MAX_SNOOZE_MS) throw httpError(400, 'The follow-up date can be at most a year away.');
+    return { outcome, resurfaceAt: new Date(at).toISOString() };
+}
+
+/** "Bad Fit" is a custom label, so its number differs per Instantly workspace. */
+async function resolveArchiveStatus(outcome, apiKey, listLabels) {
+    if (outcome === 'not_interested') return { interestValue: -1, label: 'Not Interested' };
+    if (outcome === 'wrong_person') return { interestValue: -2, label: 'Wrong Person' };
+    const [interestValue] = badFitStatusesFromLabels(await listLabels(apiKey));
+    if (interestValue === undefined) {
+        throw httpError(400, 'This Instantly workspace has no "Bad Fit" label. Create it in Instantly, or pick another status.');
+    }
+    return { interestValue, label: 'Bad Fit' };
+}
+
+/**
+ * Archive a draft with a decision about the lead: set their Instantly status,
+ * bring the draft back on a date, or neither. The status is set first, so a
+ * refusal by Instantly leaves the draft in review.
+ */
+export async function archiveInterestedAutoResponderDraftByToken({ token, outcome, resurfaceAt = null }, {
+    setStatus = setLeadInterestStatus,
+    listLabels = listInstantlyLeadLabels,
+    removeFollowUps = removeContactFromWarmFollowUps
+} = {}) {
+    const choice = parseArchiveRequest({ outcome, resurfaceAt });
     const draft = await loadPendingReviewDraft(token);
+
+    if (choice.outcome === 'follow_up') {
+        const snoozed = await pool.query(
+            `UPDATE interested_autoresponder_drafts
+             SET status = 'snoozed',
+                 resurface_at = $2,
+                 review_token_expires_at = NULL,
+                 updated_at = NOW()
+             WHERE id = $1 AND status = 'pending_review'`,
+            [draft.id, choice.resurfaceAt]
+        );
+        if (!snoozed.rowCount) throw httpError(409, 'Review draft is no longer available.');
+        return { id: draft.id, outcome: choice.outcome, resurfaceAt: choice.resurfaceAt };
+    }
+
+    if (choice.outcome !== 'none') {
+        const apiKey = asTrimmedText(draft.client_instantly_key);
+        if (!apiKey) throw httpError(400, 'Client is missing Instantly API key.');
+        try {
+            const status = await resolveArchiveStatus(choice.outcome, apiKey, listLabels);
+            await setStatus({
+                apiKey,
+                agencyId: draft.agency_id,
+                clientId: draft.client_id,
+                contactId: draft.contact_id,
+                campaignId: draft.campaign_id,
+                instantlyCampaignId: draft.instantly_campaign_id,
+                instantlyLeadId: draft.instantly_lead_id,
+                leadEmail: draft.lead_email,
+                ...status
+            });
+        } catch (error) {
+            if (error?.statusCode === 400 && /Bad Fit/.test(error.message)) throw error;
+            console.error(`[interested-autoresponder] archive status failed draft=${draft.id}:`, error?.message || error);
+            throw httpError(502, 'Could not update the lead in Instantly, so the draft was not archived. Try again, or archive without a status.');
+        }
+    }
+
+    await cancelDraftAsArchived(draft.id);
+
+    if (choice.outcome !== 'none') {
+        // "Bad Fit" does not stop the sequence by itself. Usually their reply already did.
+        await removeFollowUps(pool, {
+            agencyId: draft.agency_id,
+            clientId: draft.client_id,
+            contactId: draft.contact_id,
+            leadEmail: draft.lead_email,
+            removedBy: 'draft_archive',
+            reason: choice.outcome
+        }).catch((error) => {
+            console.error(`[interested-autoresponder] stopping follow-ups failed draft=${draft.id}:`, error?.message || error);
+        });
+    }
+    return { id: draft.id, outcome: choice.outcome, resurfaceAt: null };
+}
+
+async function cancelDraftAsArchived(draftId) {
     await pool.query(
         `UPDATE interested_autoresponder_drafts
          SET status = 'cancelled',
+             blocked_reason = 'archived',
              review_token = NULL,
              review_token_expires_at = NULL,
              updated_at = NOW()
-         WHERE id = $1`,
-        [draft.id]
+         WHERE id = $1 AND status <> 'sent'`,
+        [draftId]
     );
-    return { cancelled: true, id: draft.id };
 }
 
 /**
