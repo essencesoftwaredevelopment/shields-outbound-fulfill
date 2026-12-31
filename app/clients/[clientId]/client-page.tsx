@@ -2223,6 +2223,8 @@ export default function ClientPage() {
         interest_status?: number | null;
         interest_status_label?: string | null;
         last_event_type?: string | null;
+        /** Set when the draft was scheduled for later: the day it came back. */
+        resurface_at?: string | null;
         created_at: string;
         updated_at: string;
     };
@@ -11169,7 +11171,7 @@ export default function ClientPage() {
                                             const isResearching = draft.status === "researching";
                                             const isExpanded = expandedDraftId === draft.id;
                                             const isAnimated = animatedPendingDraftIds.has(draft.id);
-                                            const draftDate = new Date(draft.created_at);
+                                            const draftDate = new Date(draft.resurface_at || draft.created_at);
                                             const timeStr = Number.isNaN(draftDate.getTime()) ? "" : draftDate.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
                                             const dateStr = Number.isNaN(draftDate.getTime()) ? "" : draftDate.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
                                             const plainText = draft.rendered_text
@@ -11216,6 +11218,11 @@ export default function ClientPage() {
                                                         {draft.campaign_name && (
                                                             <p style={{ margin: 0, fontSize: "0.72rem", color: "var(--app-text-ghost)", paddingLeft: "16px" }}>
                                                                 {draft.campaign_name}
+                                                            </p>
+                                                        )}
+                                                        {draft.resurface_at && (
+                                                            <p style={{ margin: 0, fontSize: "0.72rem", fontWeight: 600, color: "var(--app-text-mid)", paddingLeft: "16px" }}>
+                                                                Scheduled follow-up
                                                             </p>
                                                         )}
                                                         {isResearching && !isExpanded && (
